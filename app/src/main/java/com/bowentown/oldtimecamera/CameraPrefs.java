@@ -61,7 +61,8 @@ public final class CameraPrefs {
     public enum ShootMode {
         SINGLE,
         DOUBLE_EXP,
-        HALF_FRAME;
+        HALF_FRAME,
+        FOUR_CUT;
 
         public ShootMode next() {
             ShootMode[] all = values();
@@ -75,6 +76,24 @@ public final class CameraPrefs {
                 }
             }
             return SINGLE;
+        }
+    }
+
+    public enum StampColor {
+        AMBER,
+        WHITE;
+
+        public StampColor next() {
+            return this == AMBER ? WHITE : AMBER;
+        }
+
+        public static StampColor fromName(String name) {
+            if (name != null) {
+                for (StampColor c : values()) {
+                    if (c.name().equals(name)) return c;
+                }
+            }
+            return AMBER;
         }
     }
 
@@ -110,6 +129,7 @@ public final class CameraPrefs {
     private static final String KEY_ASPECT = "aspect_ratio";
     private static final String KEY_PAPER = "paper_style";
     private static final String KEY_DATE_MODE = "date_mode";
+    private static final String KEY_STAMP_COLOR = "stamp_color";
     private static final String KEY_GRAIN_BOOST = "grain_boost";
     private static final String KEY_LIGHT_LEAK = "light_leak";
     private static final String KEY_GRID = "grid_enabled";
@@ -117,6 +137,8 @@ public final class CameraPrefs {
     private static final String KEY_GOLDEN_ROT = "golden_rot";
     private static final String KEY_SHOOT_MODE = "shoot_mode";
     private static final String KEY_BLACK_MIST = "black_mist";
+    private static final String KEY_STARBURST = "starburst_enabled";
+    private static final String KEY_FISHEYE = "fisheye_enabled";
     private static final String KEY_SCENE_WB = "scene_wb_shift";
     private static final String KEY_SOUND = "shutter_sound";
     private static final String KEY_FRONT_MIRROR = "front_mirror";
@@ -194,6 +216,15 @@ public final class CameraPrefs {
 
     public void setDateMode(DateMode mode) {
         sp.edit().putString(KEY_DATE_MODE, mode.name()).apply();
+    }
+
+    public StampColor getStampColor() {
+        return StampColor.fromName(sp.getString(KEY_STAMP_COLOR, StampColor.AMBER.name()));
+    }
+
+    public void setStampColor(StampColor color) {
+        StampColor safe = color != null ? color : StampColor.AMBER;
+        sp.edit().putString(KEY_STAMP_COLOR, safe.name()).apply();
     }
 
     public boolean isGrainBoost() {
@@ -288,7 +319,7 @@ public final class CameraPrefs {
     }
 
     public boolean isAssistMoveGuide() {
-        return sp.getBoolean(KEY_ASSIST_MOVE_GUIDE, true);
+        return sp.getBoolean(KEY_ASSIST_MOVE_GUIDE, false);
     }
 
     public void setAssistMoveGuide(boolean enabled) {
@@ -340,6 +371,22 @@ public final class CameraPrefs {
 
     public void setBlackMistEnabled(boolean enabled) {
         sp.edit().putBoolean(KEY_BLACK_MIST, enabled).apply();
+    }
+
+    public boolean isStarburstEnabled() {
+        return sp.getBoolean(KEY_STARBURST, false);
+    }
+
+    public void setStarburstEnabled(boolean enabled) {
+        sp.edit().putBoolean(KEY_STARBURST, enabled).apply();
+    }
+
+    public boolean isFisheyeEnabled() {
+        return sp.getBoolean(KEY_FISHEYE, false);
+    }
+
+    public void setFisheyeEnabled(boolean enabled) {
+        sp.edit().putBoolean(KEY_FISHEYE, enabled).apply();
     }
 
     public float getSceneWbShift() {

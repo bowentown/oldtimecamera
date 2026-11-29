@@ -16,11 +16,13 @@ import android.util.LruCache;
 import android.view.GestureDetector;
 import android.view.Gravity;
 import android.view.MotionEvent;
+import android.view.ScaleGestureDetector;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.BaseAdapter;
 import android.widget.FrameLayout;
 import android.widget.GridView;
+import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -37,9 +39,12 @@ import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -52,7 +57,14 @@ import java.util.concurrent.TimeUnit;
  */
 public final class GalleryActivity extends ComponentActivity {
 
+    private static final String FILTER_ALL = "__all__";
+    private static final String FILTER_NEGATIVES = "__neg__";
+
+    private final List<PhotoSaver.PhotoItem> allItems = new ArrayList<>();
     private final List<PhotoSaver.PhotoItem> items = new ArrayList<>();
+    private final Map<String, String> stockTagCache = new HashMap<>();
+    private final Set<String> negativeUriKeys = new HashSet<>();
+    private String activeFilter = FILTER_ALL;
     private final Set<Uri> selectedUris = new LinkedHashSet<>();
     /**
      * Two decode threads with a bounded queue: an unbounded pool accumulated hundreds of
@@ -64,12 +76,15 @@ public final class GalleryActivity extends ComponentActivity {
 
     private LruCache<String, Bitmap> thumbCache;
     private GridView gridView;
+    private HorizontalScrollView filterScroll;
+    private LinearLayout filterContainer;
     private TextView subtitleView, emptyView, sheetToggleBtn, makeSheetBtn;
     private LinearLayout sheetSelectBar;
     private View lightboxOverlay;
     private ImageView lightboxImage;
     private TextView lightboxTitle, lightboxMeta;
     private View lightboxRedevelop, lightboxRedevelopDivider;
+    private View lightboxAiCritique, lightboxAiDivider;
     private View lightboxAiCard, lightboxAiRows;
     private TextView lightboxAiStatus, lightboxAiGood, lightboxAiIssue, lightboxAiNext;
     private boolean aiBusy = false;
@@ -81,6 +96,10 @@ public final class GalleryActivity extends ComponentActivity {
     private Uri pendingDeleteUri;
     private Bitmap lightboxBitmap;
     private NegativeVault.Entry currentNegativeEntry;
+    private float lightboxScale = 1f;
+    private float lightboxTx = 0f;
+    private float lightboxTy = 0f;
+    private boolean lightboxPinching = false;
 
     private final ActivityResultLauncher<IntentSenderRequest> deleteSenderLauncher =
             registerForActivityResult(new ActivityResultContracts.StartIntentSenderForResult(), result -> {
@@ -114,6 +133,8 @@ public final class GalleryActivity extends ComponentActivity {
         FilmUiHelper.applySystemBarPadding(root);
 
         gridView = findViewById(R.id.galleryGrid);
+        filterScroll = findViewById(R.id.galleryFilterScroll);
+        filterContainer = findViewById(R.id.galleryFilterContainer);
         subtitleView = findViewById(R.id.gallerySubtitle);
         emptyView = findViewById(R.id.galleryEmpty);
         sheetToggleBtn = findViewById(R.id.gallerySheetToggle);
@@ -125,6 +146,8 @@ public final class GalleryActivity extends ComponentActivity {
         lightboxMeta = findViewById(R.id.lightboxMeta);
         lightboxRedevelop = findViewById(R.id.lightboxRedevelop);
         lightboxRedevelopDivider = findViewById(R.id.lightboxRedevelopDivider);
+        lightboxAiCritique = findViewById(R.id.lightboxAiCritique);
+        lightboxAiDivider = findViewById(R.id.lightboxAiDivider);
         lightboxAiCard = findViewById(R.id.lightboxAiCard);
         lightboxAiRows = findViewById(R.id.lightboxAiRows);
         lightboxAiStatus = findViewById(R.id.lightboxAiStatus);
@@ -143,24 +166,116 @@ public final class GalleryActivity extends ComponentActivity {
         findViewById(R.id.lightboxShare).setOnClickListener(v -> shareCurrent());
         lightboxRedevelop.setOnClickListener(v -> onRedevelopTapped());
         findViewById(R.id.lightboxDelete).setOnClickListener(v -> confirmDeleteCurrent());
-        findViewById(R.id.lightboxAiCritique).setOnClickListener(v -> onAiCritiqueTapped());
+        lightboxAiCritique.setOnClickListener(v -> onAiCritiqueTapped());
         findViewById(R.id.lightboxAiRetry).setOnClickListener(v -> requestAiCritique(true));
         findViewById(R.id.lightboxAiDismiss).setOnClickListener(v -> lightboxAiCard.setVisibility(View.GONE));
 
-        setupLightboxSwipe();
+        syncLightboxAiVisibility();
+        setupLightboxGestures();
         loadPhotos();
     }
 
-    private void setupLightboxSwipe() {
-        GestureDetector swipe = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
+    private void syncLightboxAiVisibility() {
+        int vis = AiKeyStore.hasApiKey(this) ? View.VISIBLE : View.GONE;
+        if (lightboxAiCritique != null) lightboxAiCritique.setVisibility(vis);
+        if (lightboxAiDivider != null) lightboxAiDivider.setVisibility(vis);
+    }
+
+    private void resetLightboxZoom() {
+        lightboxScale = 1f;
+        lightboxTx = 0f;
+        lightboxTy = 0f;
+        lightboxPinching = false;
+        if (lightboxImage != null) {
+            lightboxImage.setScaleX(1f);
+            lightboxImage.setScaleY(1f);
+            lightboxImage.setTranslationX(0f);
+            lightboxImage.setTranslationY(0f);
+        }
+    }
+
+    private void applyLightboxTransform() {
+        if (lightboxImage == null) return;
+        lightboxScale = Math.max(1f, Math.min(4f, lightboxScale));
+        if (lightboxScale <= 1.01f) {
+            lightboxScale = 1f;
+            lightboxTx = 0f;
+            lightboxTy = 0f;
+        } else {
+            float maxTx = Math.max(0f, lightboxImage.getWidth() * (lightboxScale - 1f) * 0.5f);
+            float maxTy = Math.max(0f, lightboxImage.getHeight() * (lightboxScale - 1f) * 0.5f);
+            lightboxTx = Math.max(-maxTx, Math.min(maxTx, lightboxTx));
+            lightboxTy = Math.max(-maxTy, Math.min(maxTy, lightboxTy));
+        }
+        lightboxImage.setScaleX(lightboxScale);
+        lightboxImage.setScaleY(lightboxScale);
+        lightboxImage.setTranslationX(lightboxTx);
+        lightboxImage.setTranslationY(lightboxTy);
+    }
+
+    private void setupLightboxGestures() {
+        ScaleGestureDetector pinch = new ScaleGestureDetector(this,
+                new ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                    @Override
+                    public boolean onScaleBegin(ScaleGestureDetector detector) {
+                        lightboxPinching = true;
+                        return true;
+                    }
+
+                    @Override
+                    public boolean onScale(ScaleGestureDetector detector) {
+                        float prev = lightboxScale;
+                        lightboxScale = Math.max(1f, Math.min(4f, lightboxScale * detector.getScaleFactor()));
+                        float ratio = prev > 0f ? (lightboxScale / prev) : 1f;
+                        float cx = lightboxImage.getWidth() * 0.5f;
+                        float cy = lightboxImage.getHeight() * 0.5f;
+                        lightboxTx = (lightboxTx - (detector.getFocusX() - cx)) * ratio
+                                + (detector.getFocusX() - cx);
+                        lightboxTy = (lightboxTy - (detector.getFocusY() - cy)) * ratio
+                                + (detector.getFocusY() - cy);
+                        applyLightboxTransform();
+                        return true;
+                    }
+
+                    @Override
+                    public void onScaleEnd(ScaleGestureDetector detector) {
+                        lightboxImage.postDelayed(() -> lightboxPinching = false, 120L);
+                    }
+                });
+
+        GestureDetector gesture = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
             @Override
             public boolean onDown(MotionEvent e) {
                 return true;
             }
 
             @Override
+            public boolean onDoubleTap(MotionEvent e) {
+                if (lightboxScale > 1.15f) {
+                    resetLightboxZoom();
+                } else {
+                    lightboxScale = 2.5f;
+                    float cx = lightboxImage.getWidth() * 0.5f;
+                    float cy = lightboxImage.getHeight() * 0.5f;
+                    lightboxTx = (cx - e.getX()) * (lightboxScale - 1f);
+                    lightboxTy = (cy - e.getY()) * (lightboxScale - 1f);
+                    applyLightboxTransform();
+                }
+                return true;
+            }
+
+            @Override
+            public boolean onScroll(MotionEvent e1, MotionEvent e2, float distanceX, float distanceY) {
+                if (lightboxPinching || lightboxScale <= 1.02f) return false;
+                lightboxTx -= distanceX;
+                lightboxTy -= distanceY;
+                applyLightboxTransform();
+                return true;
+            }
+
+            @Override
             public boolean onFling(MotionEvent e1, MotionEvent e2, float vx, float vy) {
-                if (e1 == null || e2 == null) return false;
+                if (lightboxPinching || lightboxScale > 1.05f || e1 == null || e2 == null) return false;
                 float dx = e2.getX() - e1.getX();
                 if (Math.abs(dx) > 90 && Math.abs(vx) > 200) {
                     if (dx < 0 && lightboxIndex + 1 < items.size()) {
@@ -174,7 +289,14 @@ public final class GalleryActivity extends ComponentActivity {
                 return false;
             }
         });
-        lightboxImage.setOnTouchListener((v, event) -> swipe.onTouchEvent(event));
+
+        lightboxImage.setOnTouchListener((v, event) -> {
+            boolean handled = pinch.onTouchEvent(event);
+            if (!pinch.isInProgress()) {
+                handled |= gesture.onTouchEvent(event);
+            }
+            return handled;
+        });
     }
 
     private void loadPhotos() {
@@ -184,27 +306,137 @@ public final class GalleryActivity extends ComponentActivity {
                 String queryError = PhotoSaver.lastQueryError;
                 main.post(() -> {
                     if (isFinishing() || isDestroyed()) return;
-                    items.clear();
-                    items.addAll(loaded);
-                    adapter.notifyDataSetChanged();
-                    subtitleView.setText(getString(R.string.gallery_frames, items.size()));
-                    emptyView.setVisibility(items.isEmpty() ? View.VISIBLE : View.GONE);
-                    sheetToggleBtn.setVisibility(items.size() >= 2 ? View.VISIBLE : View.GONE);
-                    if (queryError != null && items.isEmpty()) {
-                        // An empty album and a failed query used to look identical.
+                    allItems.clear();
+                    allItems.addAll(loaded);
+                    applyFilterAndRefresh();
+                    if (queryError != null && allItems.isEmpty()) {
                         Toast.makeText(this, getString(R.string.gallery_query_failed, queryError),
                                 Toast.LENGTH_LONG).show();
                     }
-                    if (!items.isEmpty()) {
-                        prefs.setLastPhotoUri(items.get(0).uri);
+                    if (!allItems.isEmpty()) {
+                        prefs.setLastPhotoUri(allItems.get(0).uri);
+                        indexMetadataForFiltersAsync(new ArrayList<>(allItems));
                     } else {
                         prefs.setLastPhotoUri(null);
+                        filterScroll.setVisibility(View.GONE);
                     }
                 });
             });
         } catch (java.util.concurrent.RejectedExecutionException ignored) {
             // Activity is going away.
         }
+    }
+
+    private void indexMetadataForFiltersAsync(List<PhotoSaver.PhotoItem> snapshot) {
+        try {
+            worker.execute(() -> {
+                Map<String, String> newlyParsed = new HashMap<>();
+                Set<String> foundNegs = new HashSet<>();
+                int scanCap = Math.min(snapshot.size(), 120);
+                for (int i = 0; i < scanCap; i++) {
+                    PhotoSaver.PhotoItem it = snapshot.get(i);
+                    String key = it.uri.toString();
+                    if (!stockTagCache.containsKey(key)) {
+                        newlyParsed.put(key, PhotoSaver.readRecipeStockId(this, it.uri));
+                    }
+                    if (NegativeVault.findNegative(this, it.uri, it.displayName) != null) {
+                        foundNegs.add(key);
+                    }
+                }
+                main.post(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    stockTagCache.putAll(newlyParsed);
+                    negativeUriKeys.clear();
+                    negativeUriKeys.addAll(foundNegs);
+                    rebuildFilterChips();
+                    if (!FILTER_ALL.equals(activeFilter)) {
+                        applyFilterAndRefresh();
+                    }
+                });
+            });
+        } catch (java.util.concurrent.RejectedExecutionException ignored) {
+        }
+    }
+
+    private void rebuildFilterChips() {
+        if (filterContainer == null || filterScroll == null) return;
+        Set<String> presentStocks = new LinkedHashSet<>();
+        for (PhotoSaver.PhotoItem it : allItems) {
+            String st = stockTagCache.get(it.uri.toString());
+            if (st != null && !st.isEmpty()) {
+                presentStocks.add(st);
+            }
+        }
+        boolean hasNegs = !negativeUriKeys.isEmpty();
+        if (allItems.size() < 2 || (!hasNegs && presentStocks.isEmpty())) {
+            filterScroll.setVisibility(View.GONE);
+            if (!FILTER_ALL.equals(activeFilter)) {
+                activeFilter = FILTER_ALL;
+                applyFilterAndRefresh();
+            }
+            return;
+        }
+        if (FILTER_NEGATIVES.equals(activeFilter) && !hasNegs) {
+            activeFilter = FILTER_ALL;
+        } else if (!FILTER_ALL.equals(activeFilter) && !FILTER_NEGATIVES.equals(activeFilter)
+                && !presentStocks.contains(activeFilter)) {
+            activeFilter = FILTER_ALL;
+        }
+
+        filterContainer.removeAllViews();
+        addFilterChip(FILTER_ALL, getString(R.string.gallery_filter_all));
+        if (hasNegs) {
+            addFilterChip(FILTER_NEGATIVES,
+                    getString(R.string.gallery_filter_negatives, negativeUriKeys.size()));
+        }
+        for (FilmPreset preset : FilmPresets.all()) {
+            if (presentStocks.contains(preset.id)) {
+                addFilterChip(preset.id, preset.name);
+            }
+        }
+        filterScroll.setVisibility(View.VISIBLE);
+    }
+
+    private void addFilterChip(String filterKey, String label) {
+        boolean selected = filterKey.equals(activeFilter);
+        TextView chip = new TextView(this);
+        chip.setTextAppearance(R.style.TextMonoCaption);
+        chip.setText(label);
+        chip.setGravity(Gravity.CENTER);
+        int ph = FilmUiHelper.dp(this, 10);
+        chip.setPadding(ph, 0, ph, 0);
+        chip.setBackgroundResource(selected ? R.drawable.bg_segment_active : R.drawable.bg_chip);
+        chip.setTextColor(getColor(selected ? R.color.ink : R.color.paper_soft));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, FilmUiHelper.dp(this, 26));
+        lp.setMarginEnd(FilmUiHelper.dp(this, 6));
+        chip.setLayoutParams(lp);
+        chip.setOnClickListener(v -> {
+            if (filterKey.equals(activeFilter)) return;
+            activeFilter = filterKey;
+            rebuildFilterChips();
+            applyFilterAndRefresh();
+        });
+        filterContainer.addView(chip);
+    }
+
+    private void applyFilterAndRefresh() {
+        items.clear();
+        for (PhotoSaver.PhotoItem it : allItems) {
+            String key = it.uri.toString();
+            if (FILTER_ALL.equals(activeFilter)) {
+                items.add(it);
+            } else if (FILTER_NEGATIVES.equals(activeFilter)) {
+                if (negativeUriKeys.contains(key)) items.add(it);
+            } else {
+                String st = stockTagCache.get(key);
+                if (activeFilter.equals(st)) items.add(it);
+            }
+        }
+        adapter.notifyDataSetChanged();
+        subtitleView.setText(getString(R.string.gallery_frames, items.size()));
+        emptyView.setVisibility(items.isEmpty() ? View.VISIBLE : View.GONE);
+        sheetToggleBtn.setVisibility(items.size() >= 2 ? View.VISIBLE : View.GONE);
     }
 
     private void toggleSelectMode() {
@@ -249,6 +481,8 @@ public final class GalleryActivity extends ComponentActivity {
     private void openLightbox(int index) {
         if (index < 0 || index >= items.size()) return;
         lightboxIndex = index;
+        resetLightboxZoom();
+        syncLightboxAiVisibility();
         PhotoSaver.PhotoItem item = items.get(index);
         String dateLabel = item.dateMillis > 0
                 ? new SimpleDateFormat("yyyy.MM.dd  HH:mm", Locale.US).format(new Date(item.dateMillis))
@@ -406,6 +640,7 @@ public final class GalleryActivity extends ComponentActivity {
     }
 
     private void closeLightbox() {
+        resetLightboxZoom();
         lightboxOverlay.setVisibility(View.GONE);
         lightboxAiCard.setVisibility(View.GONE);
         currentNegativeEntry = null;

@@ -35,7 +35,10 @@
     <string name="hint_mode_single">单张模式</string>
     <string name="hint_mode_double">2× 双重曝光</string>
     <string name="hint_mode_half">½ 半格双拼 (72格)</string>
+    <string name="hint_mode_four_cut">4× 人生四格连拍</string>
     <string name="hint_half_first">½ 第 1 格已定格 · 再拍第 2 格合成</string>
+    <string name="hint_four_cut_progress">4× 连拍 %1$d/4 · 点快门取消</string>
+    <string name="hint_four_cut_cancelled">已取消四格连拍</string>
 
     <string name="recipe_title">%1$s · 配方</string>
     <string name="recipe_intensity">浓度</string>
@@ -52,6 +55,7 @@
     <string name="sheet_aspect">画幅</string>
     <string name="sheet_paper">相纸</string>
     <string name="sheet_date">日期</string>
+    <string name="sheet_stamp_color">水印配色</string>
     <string name="sheet_options">质感</string>
     <string name="sheet_assist">辅助</string>
     <string name="sheet_ai">AI 胶片顾问</string>
@@ -66,10 +70,14 @@
     <string name="date_today">今日</string>
     <string name="date_retro">\'98</string>
     <string name="date_off">关</string>
+    <string name="stamp_color_amber">琥珀橙</string>
+    <string name="stamp_color_white">纯白</string>
 
     <string name="grain_boost">颗粒</string>
     <string name="light_leak">漏光</string>
     <string name="black_mist">黑柔光</string>
+    <string name="starburst_filter">星芒镜</string>
+    <string name="fisheye_lens">鱼眼广角</string>
     <string name="level_overlay">水平仪</string>
     <string name="shutter_sound">快门声</string>
     <string name="front_mirror">镜像</string>
@@ -137,10 +145,19 @@
     <string name="editor_batch_done">已冲印 %1$d 张</string>
     <string name="editor_batch_limit_toast">单次最多批量冲印 %1$d 张</string>
     <string name="editor_hold_compare_hint">按住预览画面对比原图</string>
+    <string name="editor_saved_count_title">%1$s · 已存 %2$d 张</string>
+    <string name="editor_rotate_idle">旋转</string>
+    <string name="editor_time_now">时间·%1$s</string>
+    <string name="editor_time_custom">自定·%1$s</string>
+    <string name="editor_time_reset">恢复当前时间</string>
+    <string name="editor_time_reset_toast">已恢复当前冲印时间</string>
+    <string name="editor_saved_with_time">已存 · %1$s</string>
     <string name="editor_load_failed">无法读取</string>
 
     <string name="gallery_title">底片</string>
     <string name="gallery_redevelop">重洗</string>
+    <string name="gallery_filter_all">全部</string>
+    <string name="gallery_filter_negatives">可重洗 (%1$d)</string>
     <string name="gallery_empty">暂无底片</string>
     <string name="gallery_frames">%1$d 格</string>
     <string name="gallery_contact_sheet">联系表</string>

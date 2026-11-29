@@ -115,6 +115,7 @@ public final class MainActivity extends ComponentActivity {
     private TextView zoomPill, aspectPill, evPill, evValueText, wbValueText, timerLabel;
     private TextView assistHintPill;
     private TextView recipePanelTitle, recipeIntensityVal, recipeGrainVal, recipeWarmthVal;
+    private View recipeAiBtn;
     private LinearLayout recipePanel;
     private ImageButton aiCoachButton;
     private ImageButton flashButton, gridPill, modePill;
@@ -144,12 +145,21 @@ public final class MainActivity extends ComponentActivity {
     private CameraPrefs.AspectRatio aspectRatio = CameraPrefs.AspectRatio.RATIO_3_4;
     private CameraPrefs.PaperStyle paperStyle = CameraPrefs.PaperStyle.IVORY;
     private CameraPrefs.DateMode dateMode = CameraPrefs.DateMode.TODAY;
+    private CameraPrefs.StampColor stampColor = CameraPrefs.StampColor.AMBER;
     private CameraPrefs.ShootMode shootMode = CameraPrefs.ShootMode.SINGLE;
     private boolean grainBoost = false;
     private boolean lightLeakEnabled = true;
     private boolean blackMistEnabled = false;
+    private boolean starburstEnabled = false;
+    private boolean fisheyeEnabled = false;
     private float sceneWbShift = 0f;
     private volatile boolean comparingOriginal = false;
+    private int evDragStartIdx = 0;
+    private int lastEvDragIdx = Integer.MIN_VALUE;
+    private float evDragAnchorX = -1f, evDragAnchorY = -1f;
+    private boolean fourCutActive = false;
+    private final List<Bitmap> fourCutFrames = new ArrayList<>(4);
+    private CountDownTimer fourCutTimer = null;
     private CompositionMath.GridMode gridMode = CompositionMath.GridMode.OFF;
     private int goldenRotation = 0;
     private boolean levelEnabled = false;
@@ -359,9 +369,12 @@ public final class MainActivity extends ComponentActivity {
         cameraExecutor.execute(() -> shutterSound.load(MediaActionSound.SHUTTER_CLICK));
 
         applyPresetSelection(selectedChipIndex, false);
+        previewView.setStarburstEnabled(starburstEnabled);
+        previewView.setFisheyeEnabled(fisheyeEnabled);
         previewView.setSceneWbShift(sceneWbShift);
         previewView.setFlashActive(flashMode == ImageCapture.FLASH_MODE_ON);
         syncWbUi();
+        syncAiVisibility();
         applyAspectRatio(false);
         updateGridUi();
         updateLevelUi();
@@ -384,10 +397,13 @@ public final class MainActivity extends ComponentActivity {
         aspectRatio = prefs.getAspectRatio();
         paperStyle = prefs.getPaperStyle();
         dateMode = prefs.getDateMode();
+        stampColor = prefs.getStampColor();
         shootMode = prefs.getShootMode();
         grainBoost = prefs.isGrainBoost();
         lightLeakEnabled = prefs.isLightLeakEnabled();
         blackMistEnabled = prefs.isBlackMistEnabled();
+        starburstEnabled = prefs.isStarburstEnabled();
+        fisheyeEnabled = prefs.isFisheyeEnabled();
         sceneWbShift = prefs.getSceneWbShift();
         gridMode = prefs.getGridMode();
         goldenRotation = prefs.getGoldenRotation();
@@ -444,6 +460,7 @@ public final class MainActivity extends ComponentActivity {
         gridPill = findViewById(R.id.gridPill);
         modePill = findViewById(R.id.modePill);
         recipePanel = findViewById(R.id.recipePanel);
+        recipeAiBtn = findViewById(R.id.recipeAiBtn);
         recipePanelTitle = findViewById(R.id.recipePanelTitle);
         recipeIntensitySeek = findViewById(R.id.recipeIntensitySeek);
         recipeGrainSeek = findViewById(R.id.recipeGrainSeek);
@@ -486,6 +503,7 @@ public final class MainActivity extends ComponentActivity {
                 toast(R.string.capture_busy);
                 return;
             }
+            cancelFourCutBurst(false);
             cancelSteadyWait(true);
             aspectRatio = aspectRatio.next();
             prefs.setAspectRatio(aspectRatio);
@@ -656,6 +674,50 @@ public final class MainActivity extends ComponentActivity {
                     shutterButton.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
                 }
                 refreshAssistHint();
+            }
+
+            @Override
+            public void onVerticalEvDragStart(float viewX, float viewY) {
+                if (camera == null || evMax <= evMin) return;
+                closeBottomDrawers(null);
+                evDragStartIdx = camera.getCameraInfo().getExposureState().getExposureCompensationIndex();
+                lastEvDragIdx = evDragStartIdx;
+                evDragAnchorX = viewX;
+                evDragAnchorY = viewY;
+                float norm = (evDragStartIdx - evMin) / (float) Math.max(1, evMax - evMin);
+                float evStops = evDragStartIdx * evStep;
+                String lbl = Math.abs(evStops) < 0.05f ? "EV 0" : String.format(Locale.US, "%+.1f", evStops);
+                viewfinderOverlay.showEvDragIndicator(evDragAnchorX, evDragAnchorY, norm, lbl);
+            }
+
+            @Override
+            public void onVerticalEvDrag(float totalDyPx, int viewHeight) {
+                if (camera == null || evMax <= evMin) return;
+                int nextIdx = FilmRenderMath.verticalDragToEvIndex(
+                        evDragStartIdx, totalDyPx, viewHeight, evMin, evMax);
+                float norm = (nextIdx - evMin) / (float) Math.max(1, evMax - evMin);
+                float evStops = nextIdx * evStep;
+                String lbl = Math.abs(evStops) < 0.05f ? "EV 0" : String.format(Locale.US, "%+.1f", evStops);
+                if (nextIdx != lastEvDragIdx) {
+                    if (nextIdx == 0 && lastEvDragIdx != 0) {
+                        viewfinderOverlay.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                    }
+                    lastEvDragIdx = nextIdx;
+                    camera.getCameraControl().setExposureCompensationIndex(nextIdx);
+                    evSeekBar.setProgress(Math.max(0, nextIdx - evMin));
+                    updateEvUi(nextIdx);
+                    exposureAdvisor.onHintApplied(SystemClock.uptimeMillis());
+                    lastShownExposureAdvice = ExposureAdvisor.Advice.NONE;
+                    exposureHintAutoFaded = false;
+                    mainHandler.removeCallbacks(autoFadeExposureTask);
+                    refreshAssistHint();
+                }
+                viewfinderOverlay.showEvDragIndicator(evDragAnchorX, evDragAnchorY, norm, lbl);
+            }
+
+            @Override
+            public void onVerticalEvDragEnd() {
+                viewfinderOverlay.endEvDragIndicator();
             }
         });
     }
@@ -975,11 +1037,26 @@ public final class MainActivity extends ComponentActivity {
             dateStampPreview.setVisibility(View.GONE);
         } else {
             dateStampPreview.setText(text);
+            dateStampPreview.setTextColor(getColor(
+                    stampColor == CameraPrefs.StampColor.WHITE ? R.color.paper : R.color.amber_led));
             dateStampPreview.setVisibility(View.VISIBLE);
             if (isActivityResumed) {
                 long delayMs = 60_000L - (System.currentTimeMillis() % 60_000L) + 150L;
                 mainHandler.postDelayed(stampClockTickTask, delayMs);
             }
+        }
+    }
+
+    private void syncAiVisibility() {
+        boolean hasKey = AiKeyStore.hasApiKey(this);
+        if (aiCoachButton != null) {
+            aiCoachButton.setVisibility(hasKey ? View.VISIBLE : View.GONE);
+        }
+        if (recipeAiBtn != null) {
+            recipeAiBtn.setVisibility(hasKey ? View.VISIBLE : View.GONE);
+        }
+        if (!hasKey && activeDirectorPlan != null) {
+            clearDirectorPlan();
         }
     }
 
@@ -1266,6 +1343,9 @@ public final class MainActivity extends ComponentActivity {
 
         if (comparingOriginal) {
             nextText = getString(R.string.hint_comparing_original);
+        } else if (fourCutActive) {
+            nextText = getString(R.string.hint_four_cut_progress,
+                    Math.min(4, fourCutFrames.size() + 1));
         } else if (steadyWaiting) {
             nextText = getString(R.string.hint_steady_wait);
         } else if (transientHintText != null && now < transientHintUntilMs) {
@@ -1315,7 +1395,7 @@ public final class MainActivity extends ComponentActivity {
         activeHintText = nextText;
         activeHintClickable = clickable;
         assistHintPill.setClickable(clickable);
-        boolean amberTint = comparingOriginal || steadyWaiting || aiDirectorThinking
+        boolean amberTint = comparingOriginal || fourCutActive || steadyWaiting || aiDirectorThinking
                 || activeDirectorPlan != null || clickable
                 || (shootMode == CameraPrefs.ShootMode.HALF_FRAME && halfFirstFrame != null);
         if (!same) {
@@ -1521,6 +1601,9 @@ public final class MainActivity extends ComponentActivity {
             case HALF_FRAME:
                 modePill.setImageResource(R.drawable.ic_mode_half);
                 break;
+            case FOUR_CUT:
+                modePill.setImageResource(R.drawable.ic_mode_four);
+                break;
             default:
                 modePill.setImageResource(R.drawable.ic_mode_single);
                 break;
@@ -1537,6 +1620,9 @@ public final class MainActivity extends ComponentActivity {
             toast(R.string.capture_busy);
             return;
         }
+        if (fourCutActive) {
+            cancelFourCutBurst(false);
+        }
         if (doubleExposureFirstFrame != null || halfFirstFrame != null) {
             clearPendingMultiFrame();
             shootMode = CameraPrefs.ShootMode.SINGLE;
@@ -1550,6 +1636,7 @@ public final class MainActivity extends ComponentActivity {
         switch (shootMode) {
             case DOUBLE_EXP: showTransientHint(R.string.hint_mode_double); break;
             case HALF_FRAME: showTransientHint(R.string.hint_mode_half); break;
+            case FOUR_CUT: showTransientHint(R.string.hint_mode_four_cut); break;
             default: showTransientHint(R.string.hint_mode_single); break;
         }
     }
@@ -1591,6 +1678,10 @@ public final class MainActivity extends ComponentActivity {
             text = text + (doubleExposureFirstFrame != null ? " · 2/2" : " · 1/2");
         } else if (shootMode == CameraPrefs.ShootMode.HALF_FRAME) {
             text = text + (halfFirstFrame != null ? " · ½B" : " · ½A");
+        } else if (shootMode == CameraPrefs.ShootMode.FOUR_CUT) {
+            text = text + (fourCutActive
+                    ? String.format(Locale.US, " · %d/4", Math.min(4, fourCutFrames.size() + 1))
+                    : " · 4×");
         }
         rollCounter.setText(text);
     }
@@ -1624,6 +1715,7 @@ public final class MainActivity extends ComponentActivity {
             return;
         }
         cancelCountdown();
+        cancelFourCutBurst(false);
         cancelSteadyWait(false);
         clearDirectorPlan();
         lastFaceActiveMs = 0L;
@@ -1675,6 +1767,12 @@ public final class MainActivity extends ComponentActivity {
             }
 
             @Override
+            public void onStampColorChanged(CameraPrefs.StampColor color) {
+                stampColor = color;
+                updateStampPreview();
+            }
+
+            @Override
             public void onGrainBoostChanged(boolean enabled) {
                 grainBoost = enabled;
                 previewView.setGrainBoost(enabled);
@@ -1690,6 +1788,18 @@ public final class MainActivity extends ComponentActivity {
             public void onBlackMistChanged(boolean enabled) {
                 blackMistEnabled = enabled;
                 previewView.setBlackMistEnabled(enabled);
+            }
+
+            @Override
+            public void onStarburstChanged(boolean enabled) {
+                starburstEnabled = enabled;
+                previewView.setStarburstEnabled(enabled);
+            }
+
+            @Override
+            public void onFisheyeChanged(boolean enabled) {
+                fisheyeEnabled = enabled;
+                previewView.setFisheyeEnabled(enabled);
             }
 
             @Override
@@ -1715,6 +1825,11 @@ public final class MainActivity extends ComponentActivity {
                 assistExposure = prefs.isAssistExposure();
                 assistSteadyShutter = prefs.isAssistSteadyShutter();
                 syncAssistSensorsAndTelemetry();
+            }
+
+            @Override
+            public void onAiConfigChanged() {
+                syncAiVisibility();
             }
 
             @Override
@@ -1829,14 +1944,9 @@ public final class MainActivity extends ComponentActivity {
     private void cycleZoom() {
         if (camera == null) return;
         ZoomState zs = camera.getCameraInfo().getZoomState().getValue();
+        float minZ = zs != null ? zs.getMinZoomRatio() : 1f;
         float maxZ = zs != null ? zs.getMaxZoomRatio() : 2f;
-        if (currentZoom < 1.35f && maxZ >= 1.5f) {
-            currentZoom = 1.5f;
-        } else if (currentZoom < 1.85f && maxZ >= 2.0f) {
-            currentZoom = 2.0f;
-        } else {
-            currentZoom = 1.0f;
-        }
+        currentZoom = FilmRenderMath.nextZoomStop(currentZoom, minZ, maxZ);
         camera.getCameraControl().setZoomRatio(currentZoom);
         updateZoomUi();
     }
@@ -2215,6 +2325,10 @@ public final class MainActivity extends ComponentActivity {
     // ------------------------------------------------------------------ shutter
 
     private void takePhoto() {
+        if (fourCutActive) {
+            cancelFourCutBurst(true);
+            return;
+        }
         if (steadyWaiting) {
             cancelSteadyWait(false);
             captureNow();
@@ -2232,11 +2346,90 @@ public final class MainActivity extends ComponentActivity {
             toast(R.string.camera_permission_needed);
             return;
         }
+        if (shootMode == CameraPrefs.ShootMode.FOUR_CUT) {
+            startFourCutBurst();
+            return;
+        }
         if (timerSeconds > 0) {
             startCountdown(timerSeconds);
             return;
         }
         requestCaptureWithSteadyCheck();
+    }
+
+    private void startFourCutBurst() {
+        clearFourCutFrames();
+        fourCutActive = true;
+        closeBottomDrawers(null);
+        updateModeUi();
+        refreshAssistHint();
+        scheduleNextFourCutShot(timerSeconds > 0 ? timerSeconds : 2);
+    }
+
+    private void scheduleNextFourCutShot(int seconds) {
+        if (!fourCutActive || !isActivityResumed || isDestroyed() || isFinishing()) {
+            cancelFourCutBurst(false);
+            return;
+        }
+        if (fourCutTimer != null) {
+            fourCutTimer.cancel();
+            fourCutTimer = null;
+        }
+        final int shotNum = Math.min(4, fourCutFrames.size() + 1);
+        countdownText.setVisibility(View.VISIBLE);
+        updateRollCounter();
+        refreshAssistHint();
+        fourCutTimer = new CountDownTimer(seconds * 1000L, 1000L) {
+            @Override
+            public void onTick(long millisUntilFinished) {
+                int sec = (int) Math.ceil(millisUntilFinished / 1000.0);
+                countdownText.setText(String.format(Locale.US, "%d/4 · %d", shotNum, sec));
+                countdownText.setScaleX(1.18f);
+                countdownText.setScaleY(1.18f);
+                countdownText.setAlpha(0.95f);
+                countdownText.animate().scaleX(1f).scaleY(1f).alpha(0.78f).setDuration(750).start();
+                shutterButton.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            }
+
+            @Override
+            public void onFinish() {
+                fourCutTimer = null;
+                countdownText.setVisibility(View.GONE);
+                if (fourCutActive && isActivityResumed && !isDestroyed() && !isFinishing()) {
+                    captureNow();
+                }
+            }
+        }.start();
+    }
+
+    private void cancelFourCutBurst(boolean notifyUser) {
+        boolean wasActive = fourCutActive || !fourCutFrames.isEmpty();
+        if (fourCutTimer != null) {
+            fourCutTimer.cancel();
+            fourCutTimer = null;
+        }
+        fourCutActive = false;
+        clearFourCutFrames();
+        if (countdownText != null && activeTimer == null) {
+            countdownText.setVisibility(View.GONE);
+        }
+        if (viewfinderOverlay != null && halfFirstFrame == null) {
+            viewfinderOverlay.setHalfFrameThumb(null);
+        }
+        if (wasActive) {
+            updateModeUi();
+            refreshAssistHint();
+            if (notifyUser) {
+                showTransientHint(R.string.hint_four_cut_cancelled);
+            }
+        }
+    }
+
+    private void clearFourCutFrames() {
+        for (Bitmap b : fourCutFrames) {
+            if (b != null && !b.isRecycled()) b.recycle();
+        }
+        fourCutFrames.clear();
     }
 
     private void startCountdown(int seconds) {
@@ -2392,9 +2585,13 @@ public final class MainActivity extends ComponentActivity {
         final CameraPrefs.AspectRatio shotAspect = aspectRatio;
         final CameraPrefs.PaperStyle shotPaper = paperStyle;
         final CameraPrefs.DateMode shotDate = dateMode;
+        final CameraPrefs.StampColor shotStampColor = stampColor;
         final boolean boostGrain = grainBoost;
         final boolean useLeak = lightLeakEnabled;
         final boolean useMist = blackMistEnabled;
+        final boolean useStarburst = starburstEnabled;
+        final boolean useFisheye = fisheyeEnabled;
+        final boolean isFourCutShot = (shotMode == CameraPrefs.ShootMode.FOUR_CUT && fourCutActive);
         final float shotWbShift = sceneWbShift;
         final boolean shotFlashFired = usedScreenFlash || flashMode == ImageCapture.FLASH_MODE_ON;
         final float shotLeakSeed = leakSeed;
@@ -2463,11 +2660,89 @@ public final class MainActivity extends ComponentActivity {
                         return;
                     }
 
+                    // Branch 0: Photo Booth 4-Cut automatic burst shot (1/4 .. 4/4)
+                    if (isFourCutShot) {
+                        Bitmap developed = previewView.renderPhoto(
+                                cropped, effectivePreset, boostGrain, useLeak, useMist,
+                                useStarburst, useFisheye, shotWbShift, shotFlashFired, shotLeakSeed);
+                        if (developed != cropped) cropped.recycle();
+                        Bitmap frameCap = PhotoSaver.capEdge(developed, 1280);
+
+                        int tw = Math.min(240, frameCap.getWidth());
+                        int th = Math.max(1, Math.round(
+                                (float) frameCap.getHeight() * tw / Math.max(1, frameCap.getWidth())));
+                        Bitmap insetThumb = Bitmap.createScaledBitmap(frameCap, tw, th, true);
+                        if (insetThumb == frameCap) {
+                            insetThumb = frameCap.copy(Bitmap.Config.ARGB_8888, false);
+                        }
+                        final Bitmap finalInset = insetThumb;
+                        final Bitmap finalFrame = frameCap;
+                        releaseImmediately = false;
+                        runOnUiThread(() -> {
+                            if (usedScreenFlash) endScreenFlash();
+                            if (!fourCutActive || isDestroyed() || isFinishing()) {
+                                finalFrame.recycle();
+                                finalInset.recycle();
+                                capturing = false;
+                                return;
+                            }
+                            fourCutFrames.add(finalFrame);
+                            leakSeed = (leakSeed + 0.37f) % 1.0f;
+                            previewView.setLeakSeed(leakSeed);
+                            if (fourCutFrames.size() < 4) {
+                                viewfinderOverlay.setHalfFrameThumb(finalInset);
+                                capturing = false;
+                                scheduleNextFourCutShot(2);
+                            } else {
+                                finalInset.recycle();
+                                viewfinderOverlay.setHalfFrameThumb(null);
+                                final List<Bitmap> stripFrames = new ArrayList<>(fourCutFrames);
+                                fourCutFrames.clear();
+                                fourCutActive = false;
+                                updateModeUi();
+                                refreshAssistHint();
+                                cameraExecutor.execute(() -> {
+                                    try {
+                                        Bitmap strip = PhotoSaver.composeFourCutStrip(
+                                                MainActivity.this, stripFrames, effectivePreset,
+                                                shotPaper, shotDate, new java.util.Date());
+                                        for (Bitmap bf : stripFrames) {
+                                            if (bf != null && !bf.isRecycled()) bf.recycle();
+                                        }
+                                        Uri savedUri = PhotoSaver.save(MainActivity.this, strip, jpeg,
+                                                PhotoSaver.buildRecipeComment(basePreset, boostGrain, useLeak,
+                                                        shotRoll, nextFrame, rotation, shotRecipe, useMist, shotMode));
+                                        int thumbSize = FilmUiHelper.dp(MainActivity.this, 96);
+                                        Bitmap thumb = Bitmap.createScaledBitmap(strip, thumbSize, thumbSize, true);
+                                        strip.recycle();
+                                        runOnUiThread(() -> {
+                                            onPhotoSaved(savedUri, thumb);
+                                            capturing = false;
+                                            refreshAssistHint();
+                                            refreshMoveGuide();
+                                        });
+                                    } catch (Exception ex) {
+                                        for (Bitmap bf : stripFrames) {
+                                            if (bf != null && !bf.isRecycled()) bf.recycle();
+                                        }
+                                        runOnUiThread(() -> {
+                                            capturing = false;
+                                            toast(R.string.save_failed);
+                                            refreshAssistHint();
+                                            refreshMoveGuide();
+                                        });
+                                    }
+                                });
+                            }
+                        });
+                        return;
+                    }
+
                     // Branch 2: Half-Frame 72 exposure 1/2 (render look now, keep reference inset)
                     if (shotMode == CameraPrefs.ShootMode.HALF_FRAME && firstHalfSnapshot == null) {
                         Bitmap filteredFirst = previewView.renderPhoto(
                                 cropped, effectivePreset, boostGrain, useLeak, useMist,
-                                shotWbShift, shotFlashFired, shotLeakSeed);
+                                useStarburst, useFisheye, shotWbShift, shotFlashFired, shotLeakSeed);
                         if (filteredFirst != cropped) cropped.recycle();
 
                         int tw = Math.min(280, filteredFirst.getWidth());
@@ -2506,7 +2781,7 @@ public final class MainActivity extends ComponentActivity {
                         if (shotMode == CameraPrefs.ShootMode.HALF_FRAME && firstHalfSnapshot != null) {
                             Bitmap filteredSecond = previewView.renderPhoto(
                                     cropped, effectivePreset, boostGrain, useLeak, useMist,
-                                    shotWbShift, shotFlashFired, shotLeakSeed);
+                                    useStarburst, useFisheye, shotWbShift, shotFlashFired, shotLeakSeed);
                             if (filteredSecond != cropped) cropped.recycle();
                             boolean sideBySide = PhotoSaver.shouldPairHalfFrameSideBySide(firstHalfWasLandscape);
                             filtered = PhotoSaver.composeHalfFrameDiptych(
@@ -2524,7 +2799,7 @@ public final class MainActivity extends ComponentActivity {
                             negativeMaster = developedInput;
                             filtered = previewView.renderPhoto(
                                     developedInput, effectivePreset, boostGrain, useLeak, useMist,
-                                    shotWbShift, shotFlashFired, shotLeakSeed);
+                                    useStarburst, useFisheye, shotWbShift, shotFlashFired, shotLeakSeed);
                             if (filtered == negativeMaster) {
                                 // Ensure recycling filtered never recycles negativeMaster prematurely.
                                 negativeMaster = filtered.copy(Bitmap.Config.ARGB_8888, false);
@@ -2538,7 +2813,7 @@ public final class MainActivity extends ComponentActivity {
                                 ? PhotoSaver.extractExifSpec(jpeg) : null;
                         Bitmap print = PhotoSaver.applyPaper(
                                 MainActivity.this, filtered, effectivePreset, shotPaper, shotDate,
-                                shotAspect, nextFrame, null, exifTelemetry, exifSpec);
+                                shotStampColor, shotAspect, nextFrame, null, exifTelemetry, exifSpec, null);
                         if (print != filtered) filtered.recycle();
 
                         Uri savedUri = PhotoSaver.save(MainActivity.this, print, jpeg,
@@ -2596,6 +2871,7 @@ public final class MainActivity extends ComponentActivity {
             public void onError(@NonNull ImageCaptureException exception) {
                 runOnUiThread(() -> {
                     if (usedScreenFlash) endScreenFlash();
+                    if (fourCutActive) cancelFourCutBurst(false);
                     capturing = false;
                     refreshAssistHint();
                     refreshMoveGuide();
@@ -2774,6 +3050,8 @@ public final class MainActivity extends ComponentActivity {
         }
         syncLevelSensorRegistration();
         syncAssistSensorsAndTelemetry();
+        syncAiVisibility();
+        stampColor = prefs.getStampColor();
         updateStampPreview();
         refreshThumbnailAsync();
     }
@@ -2783,6 +3061,7 @@ public final class MainActivity extends ComponentActivity {
         isActivityResumed = false;
         comparingOriginal = false;
         cancelCountdown();
+        cancelFourCutBurst(false);
         cancelSteadyWait(true);
         if (pendingScreenFlashCapture != null) {
             // Never leave the shutter locked because a delayed capture was dropped.
@@ -2835,6 +3114,7 @@ public final class MainActivity extends ComponentActivity {
             cameraProvider = null;
         }
         cancelCountdown();
+        cancelFourCutBurst(false);
         cancelSteadyWait(false);
         mainHandler.removeCallbacksAndMessages(null);
         if (sensorManager != null) {

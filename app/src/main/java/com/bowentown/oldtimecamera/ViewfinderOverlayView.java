@@ -60,6 +60,17 @@ public final class ViewfinderOverlayView extends View {
 
     private final Runnable hideFocusTask = this::fadeOutFocus;
 
+    private float evIndicatorAlpha = 0f;
+    private float evIndicatorNorm = 0.5f;
+    private float evIndicatorX = -1f;
+    private float evIndicatorY = -1f;
+    private String evIndicatorLabel = "";
+    private ValueAnimator evFadeAnimator;
+    private final Runnable hideEvIndicatorTask = this::fadeOutEvIndicator;
+    private final Paint evTrackPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint evSunPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint evTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
     private boolean levelEnabled = false;
     private float tiltDegrees = 0f;
     private boolean wasLevel = false;
@@ -189,6 +200,23 @@ public final class ViewfinderOverlayView extends View {
         directorGlowPaint.setStyle(Paint.Style.STROKE);
         directorGlowPaint.setStrokeWidth(4.5f * d);
         directorGlowPaint.setStrokeCap(Paint.Cap.ROUND);
+
+        evTrackPaint.setColor(0x66EFE7D6);
+        evTrackPaint.setStyle(Paint.Style.STROKE);
+        evTrackPaint.setStrokeWidth(1.5f * d);
+        evTrackPaint.setStrokeCap(Paint.Cap.ROUND);
+
+        evSunPaint.setColor(0xFFF2A65A);
+        evSunPaint.setStyle(Paint.Style.STROKE);
+        evSunPaint.setStrokeWidth(1.45f * d);
+        evSunPaint.setStrokeCap(Paint.Cap.ROUND);
+
+        evTextPaint.setColor(0xFFF2A65A);
+        evTextPaint.setTypeface(FilmUiHelper.monoFont(context));
+        evTextPaint.setTextSize(TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_SP, 10.5f, getResources().getDisplayMetrics()));
+        evTextPaint.setTextAlign(Paint.Align.CENTER);
+        evTextPaint.setShadowLayer(3f * d, 0f, 1f * d, 0xAA000000);
     }
 
     public void setOnFrameBoundsListener(OnFrameBoundsListener listener) {
@@ -455,15 +483,44 @@ public final class ViewfinderOverlayView extends View {
         invalidate();
     }
 
+    public void showEvDragIndicator(float anchorX, float anchorY, float norm01, String label) {
+        removeCallbacks(hideEvIndicatorTask);
+        if (evFadeAnimator != null) evFadeAnimator.cancel();
+        evIndicatorX = anchorX;
+        evIndicatorY = anchorY;
+        evIndicatorNorm = Math.max(0f, Math.min(1f, norm01));
+        evIndicatorLabel = label != null ? label : "";
+        evIndicatorAlpha = 1f;
+        invalidate();
+    }
+
+    public void endEvDragIndicator() {
+        removeCallbacks(hideEvIndicatorTask);
+        postDelayed(hideEvIndicatorTask, 700L);
+    }
+
+    private void fadeOutEvIndicator() {
+        if (evFadeAnimator != null) evFadeAnimator.cancel();
+        evFadeAnimator = ValueAnimator.ofFloat(evIndicatorAlpha, 0f);
+        evFadeAnimator.setDuration(220L);
+        evFadeAnimator.addUpdateListener(anim -> {
+            evIndicatorAlpha = (float) anim.getAnimatedValue();
+            invalidate();
+        });
+        evFadeAnimator.start();
+    }
+
     @Override
     protected void onDetachedFromWindow() {
         super.onDetachedFromWindow();
         removeCallbacks(hideFocusTask);
+        removeCallbacks(hideEvIndicatorTask);
         if (frameAnimator != null) frameAnimator.cancel();
         if (focusAnimator != null) focusAnimator.cancel();
         if (snapAnimator != null) snapAnimator.cancel();
         if (shutterAnimator != null) shutterAnimator.cancel();
         if (moveCueAnimator != null) moveCueAnimator.cancel();
+        if (evFadeAnimator != null) evFadeAnimator.cancel();
         if (ghostBitmap != null && !ghostBitmap.isRecycled()) {
             ghostBitmap.recycle();
             ghostBitmap = null;
@@ -596,6 +653,53 @@ public final class ViewfinderOverlayView extends View {
 
             canvas.drawLine(fx - 3f * d, fy, fx + 3f * d, fy, focusPaint);
             canvas.drawLine(fx, fy - 3f * d, fx, fy + 3f * d, focusPaint);
+        }
+
+        // Floating vertical EV sun slider during vertical viewfinder drag.
+        if (evIndicatorAlpha > 0.01f && activeRect.height() > 60f * d) {
+            int a = Math.round(evIndicatorAlpha * 255f);
+            float trackH = Math.min(116f * d, activeRect.height() * 0.44f);
+            float halfH = trackH * 0.5f;
+            float sideOffset = 34f * d;
+            float baseX = (evIndicatorX >= 0f ? evIndicatorX : activeRect.centerX());
+            float barX = baseX + sideOffset <= activeRect.right - 22f * d
+                    ? baseX + sideOffset
+                    : baseX - sideOffset;
+            barX = Math.max(activeRect.left + 22f * d, Math.min(activeRect.right - 22f * d, barX));
+            float barCy = (evIndicatorY >= 0f ? evIndicatorY : activeRect.centerY());
+            barCy = Math.max(activeRect.top + halfH + 22f * d,
+                    Math.min(activeRect.bottom - halfH - 18f * d, barCy));
+
+            float topY = barCy - halfH;
+            float botY = barCy + halfH;
+            float sunY = botY - evIndicatorNorm * trackH;
+            float sunR = 5.2f * d;
+
+            evTrackPaint.setAlpha(Math.round(a * 0.55f));
+            if (sunY - sunR - 4f * d > topY) {
+                canvas.drawLine(barX, topY, barX, sunY - sunR - 4f * d, evTrackPaint);
+            }
+            if (sunY + sunR + 4f * d < botY) {
+                canvas.drawLine(barX, sunY + sunR + 4f * d, barX, botY, evTrackPaint);
+            }
+
+            evSunPaint.setAlpha(a);
+            evSunPaint.setStyle(Paint.Style.STROKE);
+            canvas.drawCircle(barX, sunY, sunR * 0.65f, evSunPaint);
+            float rIn = sunR * 1.05f;
+            float rOut = sunR * 1.55f;
+            for (int k = 0; k < 8; k++) {
+                double ang = k * (Math.PI / 4.0);
+                float cos = (float) Math.cos(ang);
+                float sin = (float) Math.sin(ang);
+                canvas.drawLine(barX + cos * rIn, sunY + sin * rIn,
+                        barX + cos * rOut, sunY + sin * rOut, evSunPaint);
+            }
+
+            if (!evIndicatorLabel.isEmpty()) {
+                evTextPaint.setAlpha(a);
+                canvas.drawText(evIndicatorLabel, barX, topY - 8f * d, evTextPaint);
+            }
         }
 
         // Mechanical focal-plane shutter curtain release blink inside active frame.

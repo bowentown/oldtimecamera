@@ -2,13 +2,16 @@ package com.bowentown.oldtimecamera;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.app.DatePickerDialog;
 import android.app.Dialog;
+import android.app.TimePickerDialog;
 import android.graphics.Bitmap;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.Editable;
 import android.text.TextWatcher;
+import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -21,9 +24,13 @@ import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Calendar;
 import java.util.Collections;
+import java.util.Date;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -35,12 +42,11 @@ import java.util.concurrent.atomic.AtomicInteger;
  *     <li>Single gallery photo developing ({@link #showSingle}),</li>
  *     <li>Batch 2–20 gallery photo developing ({@link #showBatch}),</li>
  *     <li>Lossless master negative re-washing ({@link #showRedevelop}),</li>
- *     <li>Live Paper Style ({@code EXIF_FRAME} nameplate, sprocket, ivory, black), Date Mode,
- *         Kelvin White Balance ({@code 3200K–7500K}), and press-and-hold original comparison.</li>
+ *     <li>Live Paper Style, Aspect Ratio crop, 90° clockwise rotation, Date Mode,
+ *         White/Amber stamp color, Custom Date/Time override for rapid multi-timestamp
+ *         stamping (dialog stays open after saving in single/re-wash mode),
+ *         Kelvin WB, and press-and-hold original comparison.</li>
  * </ul>
- *
- * <p>Uses {@link GLFilmRenderer.OffscreenSession} on a dedicated worker thread so it runs
- * identically from both {@link MainActivity} and {@link GalleryActivity}.</p>
  */
 public final class DarkroomEditorDialog {
 
@@ -141,7 +147,11 @@ public final class DarkroomEditorDialog {
         TextView compareBadge = dialog.findViewById(R.id.editorCompareBadge);
         TextView busyLabel = dialog.findViewById(R.id.editorBusy);
         TextView paperPill = dialog.findViewById(R.id.editorPaperPill);
+        TextView aspectPill = dialog.findViewById(R.id.editorAspectPill);
+        TextView rotatePill = dialog.findViewById(R.id.editorRotatePill);
         TextView datePill = dialog.findViewById(R.id.editorDatePill);
+        TextView stampColorPill = dialog.findViewById(R.id.editorStampColorPill);
+        TextView timePill = dialog.findViewById(R.id.editorTimePill);
         SeekBar wbSeek = dialog.findViewById(R.id.editorWbSeek);
         TextView wbValue = dialog.findViewById(R.id.editorWbValue);
         EditText noteInput = dialog.findViewById(R.id.editorNoteInput);
@@ -149,57 +159,106 @@ public final class DarkroomEditorDialog {
         LinearLayout chipContainer = dialog.findViewById(R.id.editorChipContainer);
         TextView saveBtn = dialog.findViewById(R.id.editorSave);
 
-        if (isRedevelop) {
-            titleView.setText(R.string.editor_redevelop_title);
-        } else if (isBatch) {
-            titleView.setText(activity.getString(R.string.editor_batch_title, totalCount));
-            saveBtn.setText(activity.getString(R.string.editor_batch_save, totalCount));
-        } else {
-            titleView.setText(R.string.editor_title);
-        }
-
         FilmPreset[] presets = FilmPresets.all();
         List<LinearLayout> chips = new ArrayList<>();
         int[] selectedIndex = {Math.max(0, Math.min(initialPresetIndex, presets.length - 1))};
         CameraPrefs.PaperStyle[] activePaper = {prefs.getPaperStyle()};
+        CameraPrefs.AspectRatio[] activeAspect = {
+                isRedevelop ? redevelopEntry.record.aspect : prefs.getAspectRatio()
+        };
+        boolean[] userChangedAspect = {false};
+        int[] rotationDeg = {0};
         CameraPrefs.DateMode[] activeDate = {prefs.getDateMode()};
+        CameraPrefs.StampColor[] activeStampColor = {prefs.getStampColor()};
+        Date[] customTimestamp = {null}; // null = live developing time
         float[] wbShift = {prefs.getSceneWbShift()};
         boolean[] holdingCompare = {false};
+        int[] sessionSavedCount = {0};
 
         ExecutorService worker = Executors.newSingleThreadExecutor();
         Handler main = new Handler(Looper.getMainLooper());
         AtomicInteger renderSeq = new AtomicInteger(0);
         AtomicBoolean dismissed = new AtomicBoolean(false);
         GLFilmRenderer.OffscreenSession[] glSession = {null};
-        Bitmap[] previewSource = {null};
+        Bitmap[] rawPreviewSource = {null};
+        Bitmap[] compareSource = {null};
         Bitmap[] currentPreview = {null};
         PhotoSaver.ExifSpec[] primaryExifSpec = {null};
         String[] primaryShortExif = {""};
         boolean[] saving = {false};
         final float sessionSeed = (System.currentTimeMillis() % 997L) / 997f;
 
+        Runnable syncHeaderTitle = () -> {
+            if (isBatch) {
+                titleView.setText(activity.getString(R.string.editor_batch_title, totalCount));
+                saveBtn.setText(activity.getString(R.string.editor_batch_save, totalCount));
+            } else if (sessionSavedCount[0] > 0) {
+                String base = activity.getString(isRedevelop
+                        ? R.string.editor_redevelop_title
+                        : R.string.editor_title);
+                titleView.setText(activity.getString(
+                        R.string.editor_saved_count_title, base, sessionSavedCount[0]));
+            } else {
+                titleView.setText(isRedevelop ? R.string.editor_redevelop_title : R.string.editor_title);
+            }
+        };
+
         Runnable syncControlLabels = () -> {
             paperPill.setText(paperLabel(activity, activePaper[0]));
+            aspectPill.setText(activeAspect[0].label);
+            rotatePill.setText(rotationDeg[0] == 0
+                    ? activity.getString(R.string.editor_rotate_idle)
+                    : (rotationDeg[0] + "°"));
             datePill.setText(dateLabel(activity, activeDate[0]));
+            stampColorPill.setText(activeStampColor[0] == CameraPrefs.StampColor.WHITE
+                    ? R.string.stamp_color_white
+                    : R.string.stamp_color_amber);
+            stampColorPill.setTextColor(activity.getColor(
+                    activeStampColor[0] == CameraPrefs.StampColor.WHITE
+                            ? R.color.paper
+                            : R.color.amber_led));
+            stampColorPill.setVisibility(activeDate[0] == CameraPrefs.DateMode.OFF
+                    ? View.GONE : View.VISIBLE);
+
+            if (activeDate[0] == CameraPrefs.DateMode.OFF) {
+                timePill.setVisibility(View.GONE);
+            } else {
+                timePill.setVisibility(View.VISIBLE);
+                if (customTimestamp[0] != null) {
+                    String fmt = new SimpleDateFormat("MM/dd HH:mm", Locale.US).format(customTimestamp[0]);
+                    timePill.setText(activity.getString(R.string.editor_time_custom, fmt));
+                    timePill.setTextColor(activity.getColor(R.color.amber_led));
+                } else {
+                    String hm = new SimpleDateFormat("HH:mm", Locale.US).format(new Date());
+                    timePill.setText(activity.getString(R.string.editor_time_now, hm));
+                    timePill.setTextColor(activity.getColor(R.color.paper_soft));
+                }
+            }
+
             wbValue.setText(FilmLutMath.wbKelvinLabel(wbShift[0]));
             wbValue.setTextColor(activity.getColor(
                     Math.abs(wbShift[0]) > 0.04f ? R.color.amber_led : R.color.paper_soft));
         };
         wbSeek.setProgress(Math.max(0, Math.min(20, Math.round((wbShift[0] + 1f) * 10f))));
+        syncHeaderTitle.run();
         syncControlLabels.run();
 
         Runnable renderPreview = () -> {
-            Bitmap src = previewSource[0];
-            if (src == null || src.isRecycled() || dismissed.get()) return;
+            Bitmap rawSrc = rawPreviewSource[0];
+            if (rawSrc == null || rawSrc.isRecycled() || dismissed.get()) return;
             int seq = renderSeq.incrementAndGet();
             FilmPreset preset = presets[selectedIndex[0]];
             boolean boostGrain = prefs.isGrainBoost();
             boolean leakEnabled = prefs.isLightLeakEnabled();
+            boolean starburst = prefs.isStarburstEnabled();
+            boolean fisheye = prefs.isFisheyeEnabled();
             CameraPrefs.PaperStyle paper = activePaper[0];
+            CameraPrefs.AspectRatio aspect = activeAspect[0];
+            boolean applyCrop = !isRedevelop || userChangedAspect[0];
+            int rot = rotationDeg[0];
             CameraPrefs.DateMode dateMode = activeDate[0];
-            CameraPrefs.AspectRatio aspect = isRedevelop
-                    ? redevelopEntry.record.aspect
-                    : prefs.getAspectRatio();
+            CameraPrefs.StampColor stampColor = activeStampColor[0];
+            Date stampTime = customTimestamp[0];
             float wb = wbShift[0];
             String note = noteInput.getText().toString();
             PhotoSaver.ExifSpec spec = primaryExifSpec[0];
@@ -208,31 +267,51 @@ public final class DarkroomEditorDialog {
             try {
                 worker.execute(() -> {
                     if (dismissed.get() || seq != renderSeq.get()) return;
+                    Bitmap working = null;
                     try {
                         if (glSession[0] == null) {
                             glSession[0] = new GLFilmRenderer.OffscreenSession();
                         }
+                        working = prepareWorkingBitmap(rawSrc, rot, aspect, applyCrop);
                         FilmPreset effective = prefs.getFilmRecipe().apply(preset);
                         boolean blackMist = prefs.isBlackMistEnabled();
-                        Bitmap filtered = glSession[0].render(src, effective, boostGrain,
-                                leakEnabled, blackMist, wb, false, sessionSeed);
+                        Bitmap filtered = glSession[0].render(working, effective, boostGrain,
+                                leakEnabled, blackMist, starburst, fisheye, wb, false, sessionSeed);
                         Bitmap print = PhotoSaver.applyPaper(activity, filtered, effective, paper,
-                                dateMode, aspect, prefs.getExposures() + 1, note, shortExif, spec);
+                                dateMode, stampColor, aspect,
+                                prefs.getExposures() + sessionSavedCount[0] + 1,
+                                note, shortExif, spec, stampTime);
                         if (print != filtered) filtered.recycle();
+                        final Bitmap preparedForCompare = working;
+                        working = null;
                         main.post(() -> {
                             if (seq != renderSeq.get() || !dialog.isShowing() || dismissed.get()) {
                                 print.recycle();
+                                if (preparedForCompare != rawSrc && !preparedForCompare.isRecycled()) {
+                                    preparedForCompare.recycle();
+                                }
                                 return;
                             }
+                            Bitmap prevCompare = compareSource[0];
+                            compareSource[0] = preparedForCompare;
                             Bitmap prev = currentPreview[0];
                             currentPreview[0] = print;
                             if (!holdingCompare[0]) {
                                 previewImage.setImageBitmap(print);
+                            } else {
+                                previewImage.setImageBitmap(preparedForCompare);
                             }
                             if (prev != null && !prev.isRecycled()) prev.recycle();
+                            if (prevCompare != null && prevCompare != rawSrc
+                                    && prevCompare != preparedForCompare && !prevCompare.isRecycled()) {
+                                prevCompare.recycle();
+                            }
                             busyLabel.setVisibility(View.GONE);
                         });
                     } catch (Exception e) {
+                        if (working != null && working != rawSrc && !working.isRecycled()) {
+                            working.recycle();
+                        }
                         main.post(() -> busyLabel.setVisibility(View.GONE));
                     }
                 });
@@ -240,13 +319,14 @@ public final class DarkroomEditorDialog {
             }
         };
 
-        // Press-and-hold on the preview image shows the unfiltered raw source bitmap.
+        // Press-and-hold on the preview image shows the unfiltered raw rotated+cropped source.
         previewImage.setOnTouchListener((v, event) -> {
             int action = event.getActionMasked();
             if (action == MotionEvent.ACTION_DOWN) {
-                if (previewSource[0] != null && !previewSource[0].isRecycled() && !saving[0]) {
+                Bitmap cmp = compareSource[0] != null ? compareSource[0] : rawPreviewSource[0];
+                if (cmp != null && !cmp.isRecycled() && !saving[0]) {
                     holdingCompare[0] = true;
-                    previewImage.setImageBitmap(previewSource[0]);
+                    previewImage.setImageBitmap(cmp);
                     compareBadge.setVisibility(View.VISIBLE);
                     return true;
                 }
@@ -270,11 +350,84 @@ public final class DarkroomEditorDialog {
             renderPreview.run();
         });
 
+        aspectPill.setOnClickListener(v -> {
+            activeAspect[0] = activeAspect[0].next();
+            userChangedAspect[0] = true;
+            syncControlLabels.run();
+            renderPreview.run();
+        });
+
+        rotatePill.setOnClickListener(v -> {
+            rotationDeg[0] = (rotationDeg[0] + 90) % 360;
+            v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            syncControlLabels.run();
+            renderPreview.run();
+        });
+
         datePill.setOnClickListener(v -> {
             activeDate[0] = activeDate[0].next();
             prefs.setDateMode(activeDate[0]);
             syncControlLabels.run();
             renderPreview.run();
+        });
+
+        stampColorPill.setOnClickListener(v -> {
+            activeStampColor[0] = activeStampColor[0].next();
+            prefs.setStampColor(activeStampColor[0]);
+            syncControlLabels.run();
+            renderPreview.run();
+        });
+
+        timePill.setOnClickListener(v -> {
+            Calendar init = Calendar.getInstance();
+            if (customTimestamp[0] != null) {
+                init.setTime(customTimestamp[0]);
+            }
+            DatePickerDialog dp = new DatePickerDialog(
+                    activity,
+                    (view, year, month, dayOfMonth) -> {
+                        Calendar picked = Calendar.getInstance();
+                        if (customTimestamp[0] != null) picked.setTime(customTimestamp[0]);
+                        picked.set(Calendar.YEAR, year);
+                        picked.set(Calendar.MONTH, month);
+                        picked.set(Calendar.DAY_OF_MONTH, dayOfMonth);
+                        TimePickerDialog tp = new TimePickerDialog(
+                                activity,
+                                (tView, hourOfDay, minute) -> {
+                                    picked.set(Calendar.HOUR_OF_DAY, hourOfDay);
+                                    picked.set(Calendar.MINUTE, minute);
+                                    picked.set(Calendar.SECOND, 0);
+                                    customTimestamp[0] = picked.getTime();
+                                    syncControlLabels.run();
+                                    renderPreview.run();
+                                },
+                                init.get(Calendar.HOUR_OF_DAY),
+                                init.get(Calendar.MINUTE),
+                                true);
+                        tp.show();
+                    },
+                    init.get(Calendar.YEAR),
+                    init.get(Calendar.MONTH),
+                    init.get(Calendar.DAY_OF_MONTH));
+            dp.setButton(DatePickerDialog.BUTTON_NEUTRAL,
+                    activity.getString(R.string.editor_time_reset),
+                    (d, which) -> {
+                        customTimestamp[0] = null;
+                        syncControlLabels.run();
+                        renderPreview.run();
+                    });
+            dp.show();
+        });
+        timePill.setOnLongClickListener(v -> {
+            if (customTimestamp[0] != null) {
+                customTimestamp[0] = null;
+                v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                syncControlLabels.run();
+                renderPreview.run();
+                Toast.makeText(activity, R.string.editor_time_reset_toast, Toast.LENGTH_SHORT).show();
+                return true;
+            }
+            return false;
         });
 
         wbSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
@@ -335,14 +488,21 @@ public final class DarkroomEditorDialog {
             final FilmPreset preset = presets[selectedIndex[0]];
             final boolean boostGrain = prefs.isGrainBoost();
             final boolean leakEnabled = prefs.isLightLeakEnabled();
+            final boolean starburst = prefs.isStarburstEnabled();
+            final boolean fisheye = prefs.isFisheyeEnabled();
             final CameraPrefs.PaperStyle paper = activePaper[0];
+            final CameraPrefs.AspectRatio aspect = activeAspect[0];
+            final boolean applyCrop = !isRedevelop || userChangedAspect[0];
+            final int rot = rotationDeg[0];
             final CameraPrefs.DateMode dateMode = activeDate[0];
-            final CameraPrefs.AspectRatio aspect = isRedevelop
-                    ? redevelopEntry.record.aspect
-                    : prefs.getAspectRatio();
+            final CameraPrefs.StampColor stampColor = activeStampColor[0];
+            final Date stampTime = customTimestamp[0] != null
+                    ? new Date(customTimestamp[0].getTime())
+                    : new Date();
             final float wb = wbShift[0];
             final String note = noteInput.getText().toString();
-            final int baseFrame = prefs.getExposures();
+            final int baseFrame = prefs.getExposures() + sessionSavedCount[0];
+            final float saveSeed = (sessionSeed + sessionSavedCount[0] * 0.23f) % 1.0f;
 
             worker.execute(() -> {
                 try {
@@ -381,9 +541,10 @@ public final class DarkroomEditorDialog {
                             }
                             continue;
                         }
-                        Bitmap cropped = isRedevelop
-                                ? fullSrc
-                                : PhotoSaver.cropToAspect(fullSrc, aspect);
+                        Bitmap working = prepareWorkingBitmap(fullSrc, rot, aspect, applyCrop);
+                        if (working != fullSrc && !fullSrc.isRecycled()) {
+                            fullSrc.recycle();
+                        }
 
                         PhotoSaver.ExifSpec itemSpec = redevelopExifBytes != null
                                 ? PhotoSaver.extractExifSpec(redevelopExifBytes)
@@ -392,26 +553,29 @@ public final class DarkroomEditorDialog {
                                 ? PhotoSaver.extractShortExifTelemetry(redevelopExifBytes)
                                 : PhotoSaver.readDisplayExifSummary(activity, itemUri);
 
-                        float itemSeed = (sessionSeed + i * 0.29f) % 1.0f;
+                        float itemSeed = (saveSeed + i * 0.29f) % 1.0f;
                         int frameNum = ((baseFrame + i) % CameraPrefs.FRAMES_PER_ROLL) + 1;
 
                         Bitmap filtered;
-                        Bitmap negMaster = (!isRedevelop && !isBatch) ? cropped : null;
+                        Bitmap negMaster = (!isRedevelop && !isBatch && sessionSavedCount[0] == 0)
+                                ? working : null;
                         try {
-                            filtered = glSession[0].render(cropped, effective, boostGrain,
-                                    leakEnabled, blackMist, wb, false, itemSeed);
+                            filtered = glSession[0].render(working, effective, boostGrain,
+                                    leakEnabled, blackMist, starburst, fisheye,
+                                    wb, false, itemSeed);
                             if (negMaster == null) {
-                                if (filtered != cropped) cropped.recycle();
+                                if (filtered != working) working.recycle();
                             } else if (filtered == negMaster) {
                                 negMaster = filtered.copy(Bitmap.Config.ARGB_8888, false);
                             }
 
                             Bitmap print = PhotoSaver.applyPaper(activity, filtered, effective, paper,
-                                    dateMode, aspect, frameNum, note, itemShortExif, itemSpec);
+                                    dateMode, stampColor, aspect, frameNum, note,
+                                    itemShortExif, itemSpec, stampTime);
                             if (print != filtered) filtered.recycle();
 
                             String comment = PhotoSaver.buildRecipeComment(preset, boostGrain,
-                                    leakEnabled, prefs.getRollNumber(), frameNum, 0, recipe,
+                                    leakEnabled, prefs.getRollNumber(), frameNum, rot, recipe,
                                     blackMist, CameraPrefs.ShootMode.SINGLE);
                             Uri savedUri = PhotoSaver.save(activity, print, redevelopExifBytes,
                                     isRedevelop ? null : itemUri, comment);
@@ -446,6 +610,7 @@ public final class DarkroomEditorDialog {
                     final int finalCount = savedCount;
                     final Uri finalUri = lastSavedUri;
                     final Bitmap finalThumb = lastThumb;
+                    final String stampSummary = PhotoSaver.dateString(dateMode, stampTime);
                     main.post(() -> {
                         if (isBatch) {
                             if (batchListener != null) {
@@ -454,14 +619,22 @@ public final class DarkroomEditorDialog {
                             Toast.makeText(activity,
                                     activity.getString(R.string.editor_batch_done, finalCount),
                                     Toast.LENGTH_SHORT).show();
+                            dialog.dismiss();
                         } else {
+                            // Stay open so the user can change timestamp/stock/paper and keep stamping!
+                            sessionSavedCount[0]++;
+                            saving[0] = false;
+                            saveBtn.setEnabled(true);
+                            busyLabel.setVisibility(View.GONE);
+                            syncHeaderTitle.run();
                             if (singleListener != null) {
                                 singleListener.onSaved(finalUri, finalThumb);
                             }
-                            Toast.makeText(activity, R.string.saved_to_gallery,
-                                    Toast.LENGTH_SHORT).show();
+                            String msg = stampSummary.isEmpty()
+                                    ? activity.getString(R.string.saved_to_gallery)
+                                    : activity.getString(R.string.editor_saved_with_time, stampSummary);
+                            Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show();
                         }
-                        dialog.dismiss();
                     });
                 } catch (Exception e) {
                     main.post(() -> {
@@ -494,14 +667,17 @@ public final class DarkroomEditorDialog {
                 currentPreview[0].recycle();
                 currentPreview[0] = null;
             }
-            previewSource[0] = null;
+            compareSource[0] = null;
+            rawPreviewSource[0] = null;
         });
 
         Runnable[] clockTickHolder = {null};
         clockTickHolder[0] = () -> {
             if (dismissed.get() || !dialog.isShowing()) return;
-            if (!saving[0] && activeDate[0] != CameraPrefs.DateMode.OFF
-                    && previewSource[0] != null && !previewSource[0].isRecycled()) {
+            if (!saving[0] && customTimestamp[0] == null
+                    && activeDate[0] != CameraPrefs.DateMode.OFF
+                    && rawPreviewSource[0] != null && !rawPreviewSource[0].isRecycled()) {
+                syncControlLabels.run();
                 renderPreview.run();
             }
             long delayMs = 60_000L - (System.currentTimeMillis() % 60_000L) + 150L;
@@ -521,9 +697,6 @@ public final class DarkroomEditorDialog {
                 });
                 return;
             }
-            Bitmap cropped = isRedevelop
-                    ? raw
-                    : PhotoSaver.cropToAspect(raw, prefs.getAspectRatio());
             byte[] negBytes = isRedevelop ? redevelopEntry.readJpegBytes() : null;
             PhotoSaver.ExifSpec spec = negBytes != null
                     ? PhotoSaver.extractExifSpec(negBytes)
@@ -534,15 +707,35 @@ public final class DarkroomEditorDialog {
 
             main.post(() -> {
                 if (!dialog.isShowing() || dismissed.get()) {
-                    cropped.recycle();
+                    raw.recycle();
                     return;
                 }
                 primaryExifSpec[0] = spec;
                 primaryShortExif[0] = shortExif != null ? shortExif : "";
-                previewSource[0] = cropped;
+                rawPreviewSource[0] = raw;
                 renderPreview.run();
             });
         });
+    }
+
+    private static Bitmap prepareWorkingBitmap(Bitmap raw, int cwDegrees,
+                                               CameraPrefs.AspectRatio aspect,
+                                               boolean applyCrop) {
+        Bitmap rotated = PhotoSaver.rotateBitmapNoRecycle(raw, cwDegrees);
+        if (!applyCrop) {
+            return rotated;
+        }
+        boolean landscape = rotated.getWidth() > rotated.getHeight();
+        float targetRatio = PhotoSaver.effectiveCropRatio(aspect, landscape);
+        int[] b = PhotoSaver.computeCropBounds(rotated.getWidth(), rotated.getHeight(), targetRatio);
+        if (b[0] == 0 && b[1] == 0 && b[2] == rotated.getWidth() && b[3] == rotated.getHeight()) {
+            return rotated;
+        }
+        Bitmap cropped = Bitmap.createBitmap(rotated, b[0], b[1], b[2], b[3]);
+        if (rotated != raw && rotated != cropped && !rotated.isRecycled()) {
+            rotated.recycle();
+        }
+        return cropped;
     }
 
     private static String paperLabel(Activity a, CameraPrefs.PaperStyle style) {

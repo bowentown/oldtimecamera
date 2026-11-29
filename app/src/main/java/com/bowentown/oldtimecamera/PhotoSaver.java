@@ -215,6 +215,16 @@ public final class PhotoSaver {
         return out;
     }
 
+    /** Returns a clockwise-rotated copy of {@code src} without recycling {@code src}. */
+    public static Bitmap rotateBitmapNoRecycle(Bitmap src, int cwDegrees) {
+        if (src == null) return null;
+        int deg = ((cwDegrees % 360) + 360) % 360;
+        if (deg == 0) return src;
+        Matrix m = new Matrix();
+        m.postRotate(deg);
+        return Bitmap.createBitmap(src, 0, 0, src.getWidth(), src.getHeight(), m, true);
+    }
+
     /** Bilinearly scales a decoded bitmap so its longest side fits within maxEdge, recycling {@code src}. */
     public static Bitmap capEdge(Bitmap src, int maxEdge) {
         Bitmap scaled = capEdgeNoRecycle(src, maxEdge);
@@ -316,9 +326,27 @@ public final class PhotoSaver {
                                     String customNote,
                                     String exifTelemetry,
                                     ExifSpec exifSpec) {
+        return applyPaper(context, photo, preset, paperStyle, dateMode, CameraPrefs.StampColor.AMBER,
+                aspect, frameNumber, customNote, exifTelemetry, exifSpec, null);
+    }
+
+    /**
+     * Full print compositor supporting customizable stamp color (retro amber or crisp white)
+     * and custom developing timestamp override for rapid multi-timestamp printing.
+     */
+    public static Bitmap applyPaper(Context context, Bitmap photo, FilmPreset preset,
+                                    CameraPrefs.PaperStyle paperStyle,
+                                    CameraPrefs.DateMode dateMode,
+                                    CameraPrefs.StampColor stampColor,
+                                    CameraPrefs.AspectRatio aspect,
+                                    int frameNumber,
+                                    String customNote,
+                                    String exifTelemetry,
+                                    ExifSpec exifSpec,
+                                    Date customTimestamp) {
         boolean hasFrame = paperStyle != null && paperStyle != CameraPrefs.PaperStyle.NONE;
         boolean exifNameplate = paperStyle == CameraPrefs.PaperStyle.EXIF_FRAME;
-        String stampText = exifNameplate ? "" : dateString(dateMode);
+        String stampText = exifNameplate ? "" : dateString(dateMode, customTimestamp);
         boolean hasStamp = !stampText.isEmpty();
         if (!hasFrame && !hasStamp) return photo;
 
@@ -360,10 +388,12 @@ public final class PhotoSaver {
         }
 
         if (hasStamp) {
+            boolean whiteStamp = stampColor == CameraPrefs.StampColor.WHITE;
             paint.setTextAlign(Paint.Align.RIGHT);
-            paint.setColor(0xFFF2A65A);
+            paint.setColor(whiteStamp ? 0xF5FFFFFF : 0xFFF2A65A);
             paint.setTextSize(shortSide * 0.0285f);
-            paint.setShadowLayer(shortSide * 0.0045f, 0f, shortSide * 0.0014f, 0x99000000);
+            paint.setShadowLayer(shortSide * 0.0048f, 0f, shortSide * 0.0015f,
+                    whiteStamp ? 0xAA000000 : 0x99000000);
             float marginRight = shortSide * 0.042f;
             float marginBottom = shortSide * 0.034f;
             canvas.drawText(stampText, pad + w - marginRight, pad + h - marginBottom, paint);
@@ -372,7 +402,7 @@ public final class PhotoSaver {
 
         if (exifNameplate) {
             drawExifNameplateFooter(canvas, paint, pad, w, h, outH, shortSide,
-                    preset, dateMode, frameNumber, customNote, exifTelemetry, exifSpec);
+                    preset, dateMode, frameNumber, customNote, exifTelemetry, exifSpec, customTimestamp);
         } else if (hasFrame) {
             int inkColor = sprocket ? 0xFFD99A4E : (darkPaper ? 0xFFB0A695 : 0xFF7D705C);
             float baseY = sprocket
@@ -404,7 +434,8 @@ public final class PhotoSaver {
                                                 int pad, int w, int h, int outH, int shortSide,
                                                 FilmPreset preset, CameraPrefs.DateMode dateMode,
                                                 int frameNumber, String customNote,
-                                                String exifTelemetry, ExifSpec exifSpec) {
+                                                String exifTelemetry, ExifSpec exifSpec,
+                                                Date customTimestamp) {
         float bandTop = pad + h;
         float bandH = outH - bandTop;
         float row1Y = bandTop + bandH * 0.44f;
@@ -479,7 +510,7 @@ public final class PhotoSaver {
         if (frameNumber > 0) {
             subLeft.append(String.format(Locale.US, "  ·  NO.%02d", frameNumber));
         }
-        String capDate = dateString(dateMode);
+        String capDate = dateString(dateMode, customTimestamp);
         if (!capDate.isEmpty()) {
             subLeft.append("  ·  ").append(capDate);
         }
@@ -591,6 +622,96 @@ public final class PhotoSaver {
 
         if (cell1 != first) cell1.recycle();
         if (cell2 != second) cell2.recycle();
+        return out;
+    }
+
+    /**
+     * Composes 4 sequential developed frames into a vertical classic Photo Booth 4-Cut strip
+     * ({@code 1080 x 3248}) with matte ivory or film-black card stock, frame indices, stock name,
+     * and developing-time signature.
+     */
+    public static Bitmap composeFourCutStrip(Context context, List<Bitmap> frames, FilmPreset preset,
+                                             CameraPrefs.PaperStyle paperStyle,
+                                             CameraPrefs.DateMode dateMode,
+                                             Date timestamp) {
+        if (frames == null || frames.isEmpty()) {
+            throw new IllegalArgumentException("No frames for 4-cut strip");
+        }
+        int count = Math.min(4, frames.size());
+        boolean darkCard = paperStyle == CameraPrefs.PaperStyle.BLACK
+                || paperStyle == CameraPrefs.PaperStyle.SPROCKET_35MM;
+
+        int stripW = 1080;
+        int padX = 56;
+        int topPad = 60;
+        int gap = 28;
+        int cellW = stripW - padX * 2; // 968
+        int cellH = Math.round(cellW * 0.75f); // 726 (4:3 booth frames)
+        int footerH = 196;
+        int stripH = topPad + count * cellH + Math.max(0, count - 1) * gap + footerH;
+
+        Bitmap out = Bitmap.createBitmap(stripW, stripH, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(out);
+        canvas.drawColor(darkCard ? 0xFF151311 : 0xFFF6F2E9);
+
+        Paint borderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        borderPaint.setStyle(Paint.Style.STROKE);
+        borderPaint.setStrokeWidth(2f);
+        borderPaint.setColor(darkCard ? 0x33EFE7D6 : 0x1F1C1917);
+
+        Paint idxPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        idxPaint.setTypeface(FilmUiHelper.monoFont(context));
+        idxPaint.setTextSize(22f);
+        idxPaint.setColor(0xDDF2A65A);
+        idxPaint.setShadowLayer(4f, 0f, 1f, 0x99000000);
+
+        float targetRatio = (float) cellW / (float) cellH;
+        for (int i = 0; i < count; i++) {
+            Bitmap src = frames.get(i);
+            int y = topPad + i * (cellH + gap);
+            if (src != null && !src.isRecycled()) {
+                int[] bounds = computeCropBounds(src.getWidth(), src.getHeight(), targetRatio);
+                android.graphics.Rect srcRect = new android.graphics.Rect(
+                        bounds[0], bounds[1], bounds[0] + bounds[2], bounds[1] + bounds[3]);
+                RectF dstRect = new RectF(padX, y, padX + cellW, y + cellH);
+                canvas.drawBitmap(src, srcRect, dstRect, new Paint(Paint.FILTER_BITMAP_FLAG));
+            }
+            canvas.drawRect(padX, y, padX + cellW, y + cellH, borderPaint);
+            canvas.drawText(String.format(Locale.US, "%02d", i + 1), padX + 18f, y + cellH - 18f, idxPaint);
+        }
+
+        // Signature footer bar
+        float footerTop = topPad + count * cellH + Math.max(0, count - 1) * gap;
+        float row1Y = footerTop + footerH * 0.48f;
+        float row2Y = footerTop + footerH * 0.74f;
+
+        Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        textPaint.setTypeface(FilmUiHelper.monoFont(context));
+
+        // Vermilion emblem dot + film title
+        float dotR = 9f;
+        textPaint.setStyle(Paint.Style.FILL);
+        textPaint.setColor(0xFFD25A34);
+        canvas.drawCircle(padX + dotR, row1Y - 10f, dotR, textPaint);
+
+        textPaint.setFakeBoldText(true);
+        textPaint.setColor(darkCard ? 0xFFF0E8D8 : 0xFF1C1917);
+        textPaint.setTextSize(30f);
+        String stockName = preset != null ? preset.name : "OLD TIME";
+        canvas.drawText(stockName + "  ·  4-CUT", padX + dotR * 2f + 14f, row1Y, textPaint);
+
+        textPaint.setFakeBoldText(false);
+        textPaint.setColor(darkCard ? 0xFF9B9180 : 0xFF787066);
+        textPaint.setTextSize(22f);
+        canvas.drawText("OLD TIME PHOTO BOOTH", padX, row2Y, textPaint);
+
+        String stamp = dateString(dateMode, timestamp);
+        if (!stamp.isEmpty()) {
+            textPaint.setTextAlign(Paint.Align.RIGHT);
+            textPaint.setColor(darkCard ? 0xFFF2A65A : 0xFF9A6B3B);
+            textPaint.setTextSize(24f);
+            canvas.drawText(stamp, stripW - padX, row2Y, textPaint);
+        }
         return out;
     }
 
@@ -1114,6 +1235,26 @@ public final class PhotoSaver {
                     exif.getAttribute(android.media.ExifInterface.TAG_EXPOSURE_TIME),
                     exif.getAttribute(android.media.ExifInterface.TAG_F_NUMBER),
                     exif.getAttribute(android.media.ExifInterface.TAG_ISO_SPEED_RATINGS));
+        } catch (Exception ignored) {
+            return "";
+        }
+    }
+
+    /** Reads the normalized film stock ID written in EXIF UserComment, or {@code ""} if absent. */
+    public static String readRecipeStockId(Context context, Uri uri) {
+        if (context == null || uri == null) return "";
+        try {
+            if ("file".equals(uri.getScheme()) && uri.getPath() != null) {
+                android.media.ExifInterface exif = new android.media.ExifInterface(uri.getPath());
+                return FilmRenderMath.parseStockIdFromUserComment(
+                        exif.getAttribute(android.media.ExifInterface.TAG_USER_COMMENT));
+            }
+            try (InputStream is = context.getContentResolver().openInputStream(uri)) {
+                if (is == null) return "";
+                android.media.ExifInterface exif = new android.media.ExifInterface(is);
+                return FilmRenderMath.parseStockIdFromUserComment(
+                        exif.getAttribute(android.media.ExifInterface.TAG_USER_COMMENT));
+            }
         } catch (Exception ignored) {
             return "";
         }

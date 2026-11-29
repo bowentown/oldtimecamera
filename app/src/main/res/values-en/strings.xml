@@ -35,7 +35,10 @@
     <string name="hint_mode_single">Single Frame</string>
     <string name="hint_mode_double">2× Double Exp</string>
     <string name="hint_mode_half">½ Half-Frame (72)</string>
+    <string name="hint_mode_four_cut">4× Photo Booth</string>
     <string name="hint_half_first">½ Frame 1 set · Shoot 2nd to pair</string>
+    <string name="hint_four_cut_progress">4-Cut %1$d/4 · Tap shutter to stop</string>
+    <string name="hint_four_cut_cancelled">4-Cut cancelled</string>
 
     <string name="recipe_title">%1$s · Recipe</string>
     <string name="recipe_intensity">Strength</string>
@@ -52,6 +55,7 @@
     <string name="sheet_aspect">ASPECT</string>
     <string name="sheet_paper">BORDER</string>
     <string name="sheet_date">DATE</string>
+    <string name="sheet_stamp_color">STAMP COLOR</string>
     <string name="sheet_options">OPTICS &amp; FILM</string>
     <string name="sheet_assist">ASSIST</string>
     <string name="sheet_ai">AI ADVISOR</string>
@@ -66,10 +70,14 @@
     <string name="date_today">Today</string>
     <string name="date_retro">\'98</string>
     <string name="date_off">Off</string>
+    <string name="stamp_color_amber">Amber</string>
+    <string name="stamp_color_white">White</string>
 
     <string name="grain_boost">Grain Boost</string>
     <string name="light_leak">Light Leak</string>
     <string name="black_mist">Black Mist Bloom</string>
+    <string name="starburst_filter">Starburst Filter</string>
+    <string name="fisheye_lens">Fisheye Lens</string>
     <string name="level_overlay">Horizon Level</string>
     <string name="shutter_sound">Shutter Sound</string>
     <string name="front_mirror">Front Mirror</string>
@@ -137,10 +145,19 @@
     <string name="editor_batch_done">Saved %1$d prints</string>
     <string name="editor_batch_limit_toast">Up to %1$d photos per batch</string>
     <string name="editor_hold_compare_hint">Press and hold preview to compare original</string>
+    <string name="editor_saved_count_title">%1$s · %2$d saved</string>
+    <string name="editor_rotate_idle">Rotate</string>
+    <string name="editor_time_now">Now·%1$s</string>
+    <string name="editor_time_custom">Set·%1$s</string>
+    <string name="editor_time_reset">Use live time</string>
+    <string name="editor_time_reset_toast">Reset to live time</string>
+    <string name="editor_saved_with_time">Saved · %1$s</string>
     <string name="editor_load_failed">Read failed</string>
 
     <string name="gallery_title">ARCHIVE</string>
     <string name="gallery_redevelop">Re-wash</string>
+    <string name="gallery_filter_all">All</string>
+    <string name="gallery_filter_negatives">Negatives (%1$d)</string>
     <string name="gallery_empty">No frames yet</string>
     <string name="gallery_frames">%1$d</string>
     <string name="gallery_contact_sheet">SHEET</string>

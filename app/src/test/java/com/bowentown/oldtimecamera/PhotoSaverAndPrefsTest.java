@@ -242,6 +242,11 @@ public class PhotoSaverAndPrefsTest {
 
         assertEquals(36, CameraPrefs.framesForMode(CameraPrefs.ShootMode.SINGLE));
         assertEquals(72, CameraPrefs.framesForMode(CameraPrefs.ShootMode.HALF_FRAME));
+        assertEquals(4, CameraPrefs.ShootMode.values().length);
+        assertEquals(CameraPrefs.ShootMode.FOUR_CUT, CameraPrefs.ShootMode.fromName("FOUR_CUT"));
+        assertEquals(CameraPrefs.StampColor.WHITE, CameraPrefs.StampColor.AMBER.next());
+        assertEquals(CameraPrefs.StampColor.AMBER, CameraPrefs.StampColor.WHITE.next());
+        assertEquals(CameraPrefs.StampColor.WHITE, CameraPrefs.StampColor.fromName("WHITE"));
         CameraPrefs.ShootMode sm = CameraPrefs.ShootMode.SINGLE;
         for (int i = 0; i < CameraPrefs.ShootMode.values().length; i++) {
             sm = sm.next();

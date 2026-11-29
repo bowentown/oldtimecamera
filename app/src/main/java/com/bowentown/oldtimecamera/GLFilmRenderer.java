@@ -43,15 +43,18 @@ final class GLFilmRenderer implements GLSurfaceView.Renderer,
             "attribute vec2 aTexCoord;",
             "uniform mat4 uTexMatrix;",
             "varying vec2 vTexCoord;",
+            "varying vec2 vRawTexCoord;",
             "varying vec2 vScreenUv;",
             "void main() {",
             "    gl_Position = aPosition;",
+            "    vRawTexCoord = aTexCoord;",
             "    vTexCoord = (uTexMatrix * vec4(aTexCoord, 0.0, 1.0)).xy;",
             "    vScreenUv = aPosition.xy * 0.5 + 0.5;",
             "}"
     );
 
     private static final String FILM_UNIFORMS = String.join("\n",
+            "uniform mat4 uTexMatrix;",
             "uniform sampler2D uLutTex;",
             "uniform float uLutStrength;",
             "uniform vec3 uWbGain;",
@@ -76,7 +79,9 @@ final class GLFilmRenderer implements GLSurfaceView.Renderer,
             "uniform float uTime;",
             "uniform vec2 uResolution;",
             "uniform float uMist;",
-            "uniform vec2 uMistStep;"
+            "uniform vec2 uMistStep;",
+            "uniform float uStarburst;",
+            "uniform float uFisheye;"
     );
 
     private static final String MIST_BODY = String.join("\n",
@@ -95,27 +100,65 @@ final class GLFilmRenderer implements GLSurfaceView.Renderer,
             "    bloom += max(vec3(0.0), texture2D(uTexture, uv + vec2( 0.0, -s2.y)).rgb - vec3(0.66)) * 0.7;",
             "    return clamp(src + bloom * (0.28 * uMist), 0.0, 1.0);",
             "}",
-            "vec3 sampleLensAndMist(vec2 texUv, vec2 screenUv) {",
-            "    vec3 base = texture2D(uTexture, texUv).rgb;",
-            "    if (uBypassFilm > 0.5) return base;",
+            "vec3 applyStarburst(vec3 src, vec2 uv) {",
+            "    if (uStarburst <= 0.001) return src;",
+            "    vec2 st = uMistStep * 1.18;",
+            "    vec2 dA = vec2(st.x,  st.y);",
+            "    vec2 dB = vec2(st.x, -st.y);",
+            "    vec3 star = vec3(0.0);",
+            "    for (int i = 1; i <= 4; i++) {",
+            "        float fi = float(i);",
+            "        float w = 1.0 / (fi * 1.12 + 0.38);",
+            "        vec2 oA = dA * (fi * 1.85);",
+            "        vec2 oB = dB * (fi * 1.85);",
+            "        vec3 s1 = texture2D(uTexture, clamp(uv + oA, 0.001, 0.999)).rgb;",
+            "        vec3 s2 = texture2D(uTexture, clamp(uv - oA, 0.001, 0.999)).rgb;",
+            "        vec3 s3 = texture2D(uTexture, clamp(uv + oB, 0.001, 0.999)).rgb;",
+            "        vec3 s4 = texture2D(uTexture, clamp(uv - oB, 0.001, 0.999)).rgb;",
+            "        vec3 hi = max(vec3(0.0), s1 - vec3(0.76))",
+            "                + max(vec3(0.0), s2 - vec3(0.76))",
+            "                + max(vec3(0.0), s3 - vec3(0.76))",
+            "                + max(vec3(0.0), s4 - vec3(0.76));",
+            "        vec3 prism = mix(vec3(1.05, 1.00, 0.92), vec3(0.90, 0.98, 1.08), fi * 0.25);",
+            "        star += hi * prism * w;",
+            "    }",
+            "    return clamp(src + star * (0.62 * uStarburst), 0.0, 1.0);",
+            "}",
+            "vec3 sampleLensAndMist(vec2 texUv, vec2 rawUv, vec2 screenUv) {",
+            "    vec2 sampleUv = texUv;",
+            "    float fisheyeShade = 1.0;",
             "    vec2 frameUv = (screenUv - 0.5) / max(uFrameScale, vec2(0.01)) + 0.5;",
             "    vec2 rVec = clamp(frameUv, 0.0, 1.0) - vec2(0.5);",
             "    float r2 = dot(rVec, rVec);",
+            "    if (uFisheye > 0.001 && uBypassFilm <= 0.5) {",
+            "        float aspect = (uResolution.x * uFrameScale.x) / max(uResolution.y * uFrameScale.y, 1.0);",
+            "        vec2 pa = vec2(rVec.x * max(aspect, 1.0), rVec.y * max(1.0 / max(aspect, 0.01), 1.0));",
+            "        float rr = dot(pa, pa);",
+            "        float warpScale = 0.66 + 0.68 * rr;",
+            "        vec2 warpedRaw = vec2(0.5) + (rawUv - vec2(0.5)) * warpScale;",
+            "        sampleUv = clamp((uTexMatrix * vec4(warpedRaw, 0.0, 1.0)).xy, 0.001, 0.999);",
+            "        fisheyeShade = 1.0 - smoothstep(0.32, 0.56, rr) * (0.72 * uFisheye);",
+            "    }",
+            "    vec3 base = texture2D(uTexture, sampleUv).rgb;",
+            "    if (uBypassFilm > 0.5) return base;",
             "    vec3 col = base;",
-            "    if (uChromaAberration > 0.001 && r2 > 0.018) {",
-            "        vec2 caShift = rVec * (r2 * uChromaAberration * 0.015);",
-            "        float rCh = texture2D(uTexture, clamp(texUv + caShift, 0.001, 0.999)).r;",
-            "        float bCh = texture2D(uTexture, clamp(texUv - caShift, 0.001, 0.999)).b;",
+            "    float effCa = uChromaAberration + uFisheye * 0.45;",
+            "    if (effCa > 0.001 && r2 > 0.018) {",
+            "        vec2 caShift = rVec * (r2 * effCa * 0.015);",
+            "        float rCh = texture2D(uTexture, clamp(sampleUv + caShift, 0.001, 0.999)).r;",
+            "        float bCh = texture2D(uTexture, clamp(sampleUv - caShift, 0.001, 0.999)).b;",
             "        col = vec3(rCh, base.g, bCh);",
             "    }",
             "    if (uCornerSoftness > 0.001 && r2 > 0.05) {",
             "        float edgeAmt = smoothstep(0.05, 0.44, r2) * uCornerSoftness * 0.46;",
             "        vec2 tang = vec2(-rVec.y, rVec.x) * (uMistStep * 2.3);",
-            "        vec3 soft = 0.5 * (texture2D(uTexture, clamp(texUv + tang, 0.001, 0.999)).rgb",
-            "                         + texture2D(uTexture, clamp(texUv - tang, 0.001, 0.999)).rgb);",
+            "        vec3 soft = 0.5 * (texture2D(uTexture, clamp(sampleUv + tang, 0.001, 0.999)).rgb",
+            "                         + texture2D(uTexture, clamp(sampleUv - tang, 0.001, 0.999)).rgb);",
             "        col = mix(col, soft, edgeAmt);",
             "    }",
-            "    return applyMist(col, texUv);",
+            "    col = applyMist(col, sampleUv);",
+            "    col = applyStarburst(col, sampleUv);",
+            "    return col * fisheyeShade;",
             "}"
     );
 
@@ -195,13 +238,14 @@ final class GLFilmRenderer implements GLSurfaceView.Renderer,
             "#extension GL_OES_EGL_image_external : require",
             PRECISION_HEADER,
             "varying vec2 vTexCoord;",
+            "varying vec2 vRawTexCoord;",
             "varying vec2 vScreenUv;",
             "uniform samplerExternalOES uTexture;",
             FILM_UNIFORMS,
             MIST_BODY,
             FILM_BODY,
             "void main() {",
-            "    vec3 src = sampleLensAndMist(vTexCoord, vScreenUv);",
+            "    vec3 src = sampleLensAndMist(vTexCoord, vRawTexCoord, vScreenUv);",
             "    gl_FragColor = vec4(filmColor(src, vScreenUv), 1.0);",
             "}"
     );
@@ -232,13 +276,14 @@ final class GLFilmRenderer implements GLSurfaceView.Renderer,
     private static final String PHOTO_FRAGMENT = String.join("\n",
             PRECISION_HEADER,
             "varying vec2 vTexCoord;",
+            "varying vec2 vRawTexCoord;",
             "varying vec2 vScreenUv;",
             "uniform sampler2D uTexture;",
             FILM_UNIFORMS,
             MIST_BODY,
             FILM_BODY,
             "void main() {",
-            "    vec3 src = sampleLensAndMist(vTexCoord, vScreenUv);",
+            "    vec3 src = sampleLensAndMist(vTexCoord, vRawTexCoord, vScreenUv);",
             "    gl_FragColor = vec4(filmColor(src, vScreenUv), 1.0);",
             "}"
     );
@@ -267,7 +312,7 @@ final class GLFilmRenderer implements GLSurfaceView.Renderer,
         int texture, lutTex, lutStrength, wbGain, chromaAberration, cornerSoftness, flashPop, bypassFilm;
         int colorMatrix, colorOffset, saturation, contrast, brightness;
         int fade, grain, vignette, leak, halation, grayscale, leakColor;
-        int leakSeed, frameScale, time, resolution, mist, mistStep;
+        int leakSeed, frameScale, time, resolution, mist, mistStep, starburst, fisheye;
 
         static Locs of(int program) {
             Locs l = new Locs();
@@ -300,6 +345,8 @@ final class GLFilmRenderer implements GLSurfaceView.Renderer,
             l.resolution = uniform(program, "uResolution");
             l.mist = uniform(program, "uMist");
             l.mistStep = uniform(program, "uMistStep");
+            l.starburst = uniform(program, "uStarburst");
+            l.fisheye = uniform(program, "uFisheye");
             return l;
         }
 
@@ -386,6 +433,8 @@ final class GLFilmRenderer implements GLSurfaceView.Renderer,
     private volatile boolean grainBoost = false;
     private volatile boolean lightLeakEnabled = true;
     private volatile boolean blackMistEnabled = false;
+    private volatile boolean starburstEnabled = false;
+    private volatile boolean fisheyeEnabled = false;
     private volatile float sceneWbShift = 0f;
     private volatile boolean flashActive = false;
     private volatile boolean bypassFilm = false;
@@ -570,6 +619,7 @@ final class GLFilmRenderer implements GLSurfaceView.Renderer,
         GLES20.glUseProgram(previewProgram);
         previewTimeSec = (System.nanoTime() % 1_000_000_000L) / 1_000_000_000f;
         applyUniformsFor(previewLocs, p, grainBoost, lightLeakEnabled, blackMistEnabled,
+                starburstEnabled, fisheyeEnabled,
                 sceneWbShift, flashActive, bypassFilm,
                 leakSeed, frameScaleX, frameScaleY, viewportW, viewportH, previewTimeSec);
         GLES20.glUniformMatrix4fv(previewLocs.texMatrix, 1, false, texMatrix, 0);
@@ -681,6 +731,16 @@ final class GLFilmRenderer implements GLSurfaceView.Renderer,
         view.requestRender();
     }
 
+    void setStarburstEnabled(boolean enabled) {
+        starburstEnabled = enabled;
+        view.requestRender();
+    }
+
+    void setFisheyeEnabled(boolean enabled) {
+        fisheyeEnabled = enabled;
+        view.requestRender();
+    }
+
     void setSceneWbShift(float wbShift) {
         sceneWbShift = Math.max(-1f, Math.min(1f, wbShift));
         view.requestRender();
@@ -720,6 +780,7 @@ final class GLFilmRenderer implements GLSurfaceView.Renderer,
 
     Bitmap renderPhoto(Bitmap source, FilmPreset p, boolean boostGrain,
                        boolean leakEnabled, boolean mistEnabled,
+                       boolean starburst, boolean fisheye,
                        float wbShift, boolean usedFlash, float seed) {
         if (!hostResumed) {
             throw new IllegalStateException("GL preview paused");
@@ -728,7 +789,8 @@ final class GLFilmRenderer implements GLSurfaceView.Renderer,
             throw new IllegalStateException("GL renderer not ready");
         }
         Bitmap out = renderBitmapOnActiveGl(
-                source, p, boostGrain, leakEnabled, mistEnabled, wbShift, usedFlash, seed,
+                source, p, boostGrain, leakEnabled, mistEnabled, starburst, fisheye,
+                wbShift, usedFlash, seed,
                 photoProgram, photoLocs, lutTextureId, uploadedLutId,
                 quadBuffer, photoTexBuffer, identity, maxRenderEdge(), previewTimeSec);
         GLES20.glViewport(0, 0, viewportW, viewportH);
@@ -806,11 +868,19 @@ final class GLFilmRenderer implements GLSurfaceView.Renderer,
         Bitmap render(Bitmap source, FilmPreset preset, boolean boostGrain,
                       boolean leakEnabled, boolean mistEnabled,
                       float wbShift, boolean usedFlash, float seed) {
+            return render(source, preset, boostGrain, leakEnabled, mistEnabled,
+                    false, false, wbShift, usedFlash, seed);
+        }
+
+        Bitmap render(Bitmap source, FilmPreset preset, boolean boostGrain,
+                      boolean leakEnabled, boolean mistEnabled,
+                      boolean starburst, boolean fisheye,
+                      float wbShift, boolean usedFlash, float seed) {
             if (!EGL14.eglMakeCurrent(display, surface, surface, context)) {
                 throw new IllegalStateException("Offscreen EGL context lost");
             }
             return renderBitmapOnActiveGl(
-                    source, preset, boostGrain, leakEnabled, mistEnabled,
+                    source, preset, boostGrain, leakEnabled, mistEnabled, starburst, fisheye,
                     wbShift, usedFlash, seed,
                     program, locs, lutTex, cachedLutId,
                     quadBuf, texBuf, idMat, maxEdge, (seed * 0.73f) % 1f);
@@ -842,7 +912,8 @@ final class GLFilmRenderer implements GLSurfaceView.Renderer,
 
     private static Bitmap renderBitmapOnActiveGl(
             Bitmap source, FilmPreset p, boolean boostGrain, boolean leakEnabled,
-            boolean mistEnabled, float wbShift, boolean usedFlash, float seed,
+            boolean mistEnabled, boolean starburst, boolean fisheye,
+            float wbShift, boolean usedFlash, float seed,
             int program, Locs locs, int lutTex, String[] lutCacheHolder,
             FloatBuffer quadBuf, FloatBuffer texBuf, float[] idMat,
             int maxEdge, float timeSec) {
@@ -898,6 +969,7 @@ final class GLFilmRenderer implements GLSurfaceView.Renderer,
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, srcTex);
             applyUniformsFor(locs, p, boostGrain, leakEnabled, mistEnabled,
+                    starburst, fisheye,
                     wbShift, usedFlash, false,
                     seed, 1f, 1f, w, h, timeSec);
             GLES20.glUniformMatrix4fv(locs.texMatrix, 1, false, idMat, 0);
@@ -958,6 +1030,7 @@ final class GLFilmRenderer implements GLSurfaceView.Renderer,
             GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTextureId);
             GLES20.glUseProgram(previewProgram);
             applyUniformsFor(previewLocs, p, grainBoost, lightLeakEnabled, blackMistEnabled,
+                    starburstEnabled, fisheyeEnabled,
                     sceneWbShift, flashActive, false,
                     leakSeed, frameScaleX, frameScaleY, w, h, previewTimeSec);
             GLES20.glUniformMatrix4fv(previewLocs.texMatrix, 1, false, texMatrix, 0);
@@ -1034,6 +1107,7 @@ final class GLFilmRenderer implements GLSurfaceView.Renderer,
 
     private static void applyUniformsFor(
             Locs l, FilmPreset p, boolean boostGrain, boolean leakEnabled, boolean mistEnabled,
+            boolean starburst, boolean fisheye,
             float wbShift, boolean usedFlash, boolean bypass,
             float seed, float frameScaleX, float frameScaleY, int w, int h, float timeSec) {
         float[] wbGain = FilmLutMath.computeSceneWbMultipliers(wbShift);
@@ -1064,6 +1138,8 @@ final class GLFilmRenderer implements GLSurfaceView.Renderer,
         GLES20.glUniform1f(l.mist, mistEnabled ? 1f : 0f);
         float[] mistStep = FilmRenderMath.mistTexelStep(w, h);
         GLES20.glUniform2f(l.mistStep, mistStep[0], mistStep[1]);
+        GLES20.glUniform1f(l.starburst, starburst ? 1f : 0f);
+        GLES20.glUniform1f(l.fisheye, fisheye ? 1f : 0f);
     }
 
     private void buildTexMatrix() {

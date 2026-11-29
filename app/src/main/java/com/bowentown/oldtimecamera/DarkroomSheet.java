@@ -21,13 +21,17 @@ public final class DarkroomSheet {
         void onAspectChanged(CameraPrefs.AspectRatio ratio);
         void onPaperChanged(CameraPrefs.PaperStyle style);
         void onDateModeChanged(CameraPrefs.DateMode mode);
+        void onStampColorChanged(CameraPrefs.StampColor color);
         void onGrainBoostChanged(boolean enabled);
         void onLightLeakChanged(boolean enabled);
         void onBlackMistChanged(boolean enabled);
+        void onStarburstChanged(boolean enabled);
+        void onFisheyeChanged(boolean enabled);
         void onLevelChanged(boolean enabled);
         void onShutterSoundChanged(boolean enabled);
         void onFrontMirrorChanged(boolean enabled);
         void onAssistSettingsChanged();
+        void onAiConfigChanged();
         int onCycleRotation();
         String getRotationLabel();
         void onLoadNewRoll();
@@ -82,6 +86,19 @@ public final class DarkroomSheet {
             callbacks.onDateModeChanged(d);
         });
 
+        LinearLayout segStampColor = dialog.findViewById(R.id.segStampColor);
+        String[] stampColorLabels = {
+                context.getString(R.string.stamp_color_amber),
+                context.getString(R.string.stamp_color_white)
+        };
+        CameraPrefs.StampColor[] stampColors = CameraPrefs.StampColor.values();
+        FilmUiHelper.buildSegmented(context, mono, segStampColor, stampColorLabels,
+                prefs.getStampColor().ordinal(), idx -> {
+                    CameraPrefs.StampColor c = stampColors[idx];
+                    prefs.setStampColor(c);
+                    callbacks.onStampColorChanged(c);
+                });
+
         LinearLayout toggleContainer = dialog.findViewById(R.id.toggleContainer);
         addToggle(context, toggleContainer, R.string.grain_boost, prefs.isGrainBoost(), enabled -> {
             prefs.setGrainBoost(enabled);
@@ -94,6 +111,14 @@ public final class DarkroomSheet {
         addToggle(context, toggleContainer, R.string.black_mist, prefs.isBlackMistEnabled(), enabled -> {
             prefs.setBlackMistEnabled(enabled);
             callbacks.onBlackMistChanged(enabled);
+        }, true);
+        addToggle(context, toggleContainer, R.string.starburst_filter, prefs.isStarburstEnabled(), enabled -> {
+            prefs.setStarburstEnabled(enabled);
+            callbacks.onStarburstChanged(enabled);
+        }, true);
+        addToggle(context, toggleContainer, R.string.fisheye_lens, prefs.isFisheyeEnabled(), enabled -> {
+            prefs.setFisheyeEnabled(enabled);
+            callbacks.onFisheyeChanged(enabled);
         }, true);
         addToggle(context, toggleContainer, R.string.level_overlay, prefs.isLevelEnabled(), enabled -> {
             prefs.setLevelEnabled(enabled);
@@ -132,6 +157,7 @@ public final class DarkroomSheet {
                 if (aiStatus != null) {
                     aiStatus.setText(AiSettingsDialog.formatSummary(context, prefs));
                 }
+                callbacks.onAiConfigChanged();
             }));
         }
 

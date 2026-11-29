@@ -71,4 +71,77 @@ public final class FilmRenderMath {
         }
         return Math.max(-2.0f, Math.min(2.0f, stops));
     }
+
+    /**
+     * Builds hardware-aware optical zoom stops (e.g., {@code 0.6x / 1.0x / 1.5x / 2.0x / 3.0x})
+     * from CameraX {@code ZoomState} bounds so ultra-wide and telephoto lenses are directly reachable.
+     */
+    public static float[] buildZoomStops(float minZoom, float maxZoom) {
+        float safeMin = (Float.isNaN(minZoom) || minZoom <= 0.1f) ? 1.0f : minZoom;
+        float safeMax = (Float.isNaN(maxZoom) || maxZoom < safeMin) ? Math.max(1.0f, safeMin) : maxZoom;
+        java.util.List<Float> stops = new java.util.ArrayList<>(5);
+        if (safeMin <= 0.85f) {
+            float uw = Math.round(Math.max(0.5f, safeMin) * 10f) / 10f;
+            if (uw < safeMin) uw = safeMin;
+            stops.add(uw);
+        }
+        if (safeMin <= 1.05f && safeMax >= 0.95f) {
+            stops.add(Math.max(safeMin, Math.min(safeMax, 1.0f)));
+        } else if (stops.isEmpty()) {
+            stops.add(safeMin);
+        }
+        float[] tele = {1.5f, 2.0f, 3.0f};
+        for (float t : tele) {
+            if (safeMax >= t - 0.05f && t > stops.get(stops.size() - 1) + 0.15f) {
+                stops.add(Math.min(safeMax, t));
+            }
+        }
+        float[] out = new float[stops.size()];
+        for (int i = 0; i < stops.size(); i++) out[i] = stops.get(i);
+        return out;
+    }
+
+    /** Cycles to the next supported zoom stop above {@code currentZoom}, wrapping back to the widest lens. */
+    public static float nextZoomStop(float currentZoom, float minZoom, float maxZoom) {
+        float[] stops = buildZoomStops(minZoom, maxZoom);
+        if (stops.length == 0) return 1.0f;
+        for (float s : stops) {
+            if (s > currentZoom + 0.12f) {
+                return s;
+            }
+        }
+        return stops[0];
+    }
+
+    /**
+     * Maps a vertical viewfinder drag ({@code totalDyPx}, negative = drag up = brighter)
+     * to a clamped CameraX exposure compensation index.
+     */
+    public static int verticalDragToEvIndex(int startIdx, float totalDyPx, float viewHeightPx,
+                                            int evMin, int evMax) {
+        if (evMax <= evMin) return startIdx;
+        float spanPx = Math.max(180f, viewHeightPx * 0.52f);
+        float frac = -totalDyPx / spanPx;
+        int delta = Math.round(frac * (evMax - evMin));
+        return Math.max(evMin, Math.min(evMax, startIdx + delta));
+    }
+
+    /**
+     * Extracts and normalizes the film stock ID from an EXIF {@code UserComment}
+     * written by {@link PhotoSaver#buildRecipeComment}, returning {@code ""} if absent.
+     */
+    public static String parseStockIdFromUserComment(String userComment) {
+        if (userComment == null || userComment.isEmpty()) return "";
+        int idx = userComment.indexOf("stock=");
+        if (idx < 0) return "";
+        int start = idx + "stock=".length();
+        int end = userComment.indexOf('|', start);
+        String raw = (end >= 0 ? userComment.substring(start, end) : userComment.substring(start)).trim();
+        if (raw.isEmpty()) return "";
+        String norm = FilmPresets.normalizeId(raw);
+        for (FilmPreset p : FilmPresets.all()) {
+            if (p.id.equals(norm)) return p.id;
+        }
+        return "";
+    }
 }

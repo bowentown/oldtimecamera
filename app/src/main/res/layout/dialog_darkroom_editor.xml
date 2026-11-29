@@ -27,7 +27,9 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
+            android:ellipsize="end"
             android:gravity="center"
+            android:singleLine="true"
             android:text="@string/editor_title" />
 
         <TextView
@@ -49,7 +51,7 @@
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
-        android:padding="14dp">
+        android:padding="12dp">
 
         <ImageView
             android:id="@+id/editorPreview"
@@ -89,7 +91,7 @@
             android:visibility="gone" />
     </FrameLayout>
 
-    <!-- Darkroom controls: Paper / Date / WB + Note + Film Stock Strip -->
+    <!-- Darkroom controls: Quick Pills + WB + Note + Film Stock Strip -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -98,9 +100,98 @@
         android:paddingTop="10dp"
         android:paddingBottom="14dp">
 
+        <HorizontalScrollView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="8dp"
+            android:clipToPadding="false"
+            android:overScrollMode="never"
+            android:scrollbars="none">
+
+            <LinearLayout
+                android:layout_width="wrap_content"
+                android:layout_height="32dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingStart="16dp"
+                android:paddingEnd="16dp">
+
+                <TextView
+                    android:id="@+id/editorPaperPill"
+                    style="@style/TextMonoCaption"
+                    android:layout_width="wrap_content"
+                    android:layout_height="30dp"
+                    android:background="@drawable/bg_segment_container"
+                    android:gravity="center"
+                    android:paddingStart="10dp"
+                    android:paddingEnd="10dp"
+                    android:textColor="@color/paper" />
+
+                <TextView
+                    android:id="@+id/editorAspectPill"
+                    style="@style/TextMonoCaption"
+                    android:layout_width="wrap_content"
+                    android:layout_height="30dp"
+                    android:layout_marginStart="6dp"
+                    android:background="@drawable/bg_segment_container"
+                    android:gravity="center"
+                    android:paddingStart="10dp"
+                    android:paddingEnd="10dp"
+                    android:textColor="@color/paper" />
+
+                <TextView
+                    android:id="@+id/editorRotatePill"
+                    style="@style/TextMonoCaption"
+                    android:layout_width="wrap_content"
+                    android:layout_height="30dp"
+                    android:layout_marginStart="6dp"
+                    android:background="@drawable/bg_segment_container"
+                    android:gravity="center"
+                    android:paddingStart="10dp"
+                    android:paddingEnd="10dp"
+                    android:textColor="@color/paper" />
+
+                <TextView
+                    android:id="@+id/editorDatePill"
+                    style="@style/TextMonoCaption"
+                    android:layout_width="wrap_content"
+                    android:layout_height="30dp"
+                    android:layout_marginStart="6dp"
+                    android:background="@drawable/bg_segment_container"
+                    android:gravity="center"
+                    android:paddingStart="10dp"
+                    android:paddingEnd="10dp"
+                    android:textColor="@color/paper" />
+
+                <TextView
+                    android:id="@+id/editorStampColorPill"
+                    style="@style/TextMonoCaption"
+                    android:layout_width="wrap_content"
+                    android:layout_height="30dp"
+                    android:layout_marginStart="6dp"
+                    android:background="@drawable/bg_segment_container"
+                    android:gravity="center"
+                    android:paddingStart="10dp"
+                    android:paddingEnd="10dp"
+                    android:textColor="@color/paper" />
+
+                <TextView
+                    android:id="@+id/editorTimePill"
+                    style="@style/TextMonoCaption"
+                    android:layout_width="wrap_content"
+                    android:layout_height="30dp"
+                    android:layout_marginStart="6dp"
+                    android:background="@drawable/bg_segment_container"
+                    android:gravity="center"
+                    android:paddingStart="10dp"
+                    android:paddingEnd="10dp"
+                    android:textColor="@color/amber_led" />
+            </LinearLayout>
+        </HorizontalScrollView>
+
         <LinearLayout
             android:layout_width="match_parent"
-            android:layout_height="34dp"
+            android:layout_height="28dp"
             android:layout_marginStart="16dp"
             android:layout_marginEnd="16dp"
             android:layout_marginBottom="8dp"
@@ -108,27 +199,11 @@
             android:orientation="horizontal">
 
             <TextView
-                android:id="@+id/editorPaperPill"
                 style="@style/TextMonoCaption"
                 android:layout_width="wrap_content"
-                android:layout_height="30dp"
-                android:background="@drawable/bg_segment_container"
-                android:gravity="center"
-                android:paddingStart="10dp"
-                android:paddingEnd="10dp"
-                android:textColor="@color/paper" />
-
-            <TextView
-                android:id="@+id/editorDatePill"
-                style="@style/TextMonoCaption"
-                android:layout_width="wrap_content"
-                android:layout_height="30dp"
-                android:layout_marginStart="6dp"
-                android:background="@drawable/bg_segment_container"
-                android:gravity="center"
-                android:paddingStart="10dp"
-                android:paddingEnd="10dp"
-                android:textColor="@color/paper" />
+                android:layout_height="wrap_content"
+                android:text="@string/wb_label"
+                android:textColor="@color/paper_dim" />
 
             <SeekBar
                 android:id="@+id/editorWbSeek"
@@ -144,8 +219,8 @@
             <TextView
                 android:id="@+id/editorWbValue"
                 style="@style/TextMonoCaption"
-                android:layout_width="46dp"
-                android:layout_height="30dp"
+                android:layout_width="48dp"
+                android:layout_height="28dp"
                 android:gravity="center_vertical|end"
                 android:textColor="@color/amber_led" />
         </LinearLayout>

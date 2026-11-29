@@ -30,6 +30,9 @@ public final class FilmCameraView extends GLSurfaceView {
         default void onDoubleTapFlip() {}
         default void onSwipeFilm(int direction) {}
         default void onCompareOriginalChanged(boolean comparing) {}
+        default void onVerticalEvDragStart(float viewX, float viewY) {}
+        default void onVerticalEvDrag(float totalDyPx, int viewHeight) {}
+        default void onVerticalEvDragEnd() {}
     }
 
     public interface OnRendererErrorListener {
@@ -47,9 +50,14 @@ public final class FilmCameraView extends GLSurfaceView {
     private int ratioW = 3, ratioH = 4;
     private boolean pinching = false;
     private boolean comparingOriginal = false;
+    private boolean draggingEv = false;
+    private float evDragStartX = 0f;
+    private float evDragStartY = 0f;
+    private final float evTouchSlopPx;
 
     public FilmCameraView(Context context, AttributeSet attrs) {
         super(context, attrs);
+        evTouchSlopPx = Math.max(24f, android.view.ViewConfiguration.get(context).getScaledTouchSlop() * 1.4f);
         setEGLContextClientVersion(2);
         setEGLConfigChooser(8, 8, 8, 8, 0, 0);
         setPreserveEGLContextOnPause(true);
@@ -82,7 +90,7 @@ public final class FilmCameraView extends GLSurfaceView {
 
             @Override
             public void onLongPress(MotionEvent e) {
-                if (!pinching && !comparingOriginal) {
+                if (!pinching && !comparingOriginal && !draggingEv) {
                     comparingOriginal = true;
                     renderer.setBypassFilm(true);
                     if (gestureListener != null) {
@@ -92,8 +100,30 @@ public final class FilmCameraView extends GLSurfaceView {
             }
 
             @Override
+            public boolean onScroll(MotionEvent e1, MotionEvent e2, float distanceX, float distanceY) {
+                if (pinching || comparingOriginal || e1 == null || e2 == null || gestureListener == null) {
+                    return false;
+                }
+                if (e2.getPointerCount() > 1) return false;
+                float dx = e2.getX() - e1.getX();
+                float dy = e2.getY() - e1.getY();
+                if (!draggingEv) {
+                    if (Math.abs(dy) > evTouchSlopPx && Math.abs(dy) > Math.abs(dx) * 1.65f) {
+                        draggingEv = true;
+                        evDragStartX = e1.getX();
+                        evDragStartY = e2.getY();
+                        gestureListener.onVerticalEvDragStart(evDragStartX, evDragStartY);
+                        return true;
+                    }
+                    return false;
+                }
+                gestureListener.onVerticalEvDrag(e2.getY() - evDragStartY, Math.max(1, getHeight()));
+                return true;
+            }
+
+            @Override
             public boolean onFling(MotionEvent e1, MotionEvent e2, float velocityX, float velocityY) {
-                if (pinching || comparingOriginal || gestureListener == null
+                if (pinching || comparingOriginal || draggingEv || gestureListener == null
                         || e1 == null || e2 == null || getWidth() <= 0) {
                     return false;
                 }
@@ -114,6 +144,7 @@ public final class FilmCameraView extends GLSurfaceView {
                     public boolean onScaleBegin(ScaleGestureDetector detector) {
                         pinching = true;
                         stopComparingOriginal();
+                        stopEvDrag();
                         return true;
                     }
 
@@ -142,12 +173,26 @@ public final class FilmCameraView extends GLSurfaceView {
         }
     }
 
+    private void stopEvDrag() {
+        if (draggingEv) {
+            draggingEv = false;
+            if (gestureListener != null) {
+                gestureListener.onVerticalEvDragEnd();
+            }
+        }
+    }
+
     @Override
     public boolean onTouchEvent(MotionEvent event) {
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
             if (comparingOriginal) {
                 stopComparingOriginal();
+                scaleDetector.onTouchEvent(event);
+                return true;
+            }
+            if (draggingEv) {
+                stopEvDrag();
                 scaleDetector.onTouchEvent(event);
                 return true;
             }
@@ -226,6 +271,14 @@ public final class FilmCameraView extends GLSurfaceView {
 
     public void setBlackMistEnabled(boolean enabled) {
         renderer.setBlackMistEnabled(enabled);
+    }
+
+    public void setStarburstEnabled(boolean enabled) {
+        renderer.setStarburstEnabled(enabled);
+    }
+
+    public void setFisheyeEnabled(boolean enabled) {
+        renderer.setFisheyeEnabled(enabled);
     }
 
     public void setSceneWbShift(float wbShift) {
@@ -310,6 +363,14 @@ public final class FilmCameraView extends GLSurfaceView {
     public Bitmap renderPhoto(Bitmap source, FilmPreset preset, boolean grainBoost,
                               boolean leakEnabled, boolean blackMistEnabled,
                               float wbShift, boolean usedFlash, float leakSeed) throws Exception {
+        return renderPhoto(source, preset, grainBoost, leakEnabled, blackMistEnabled,
+                false, false, wbShift, usedFlash, leakSeed);
+    }
+
+    public Bitmap renderPhoto(Bitmap source, FilmPreset preset, boolean grainBoost,
+                              boolean leakEnabled, boolean blackMistEnabled,
+                              boolean starburstEnabled, boolean fisheyeEnabled,
+                              float wbShift, boolean usedFlash, float leakSeed) throws Exception {
         if (!isAttachedToWindow()) {
             throw new IllegalStateException("Viewfinder is not attached");
         }
@@ -322,7 +383,8 @@ public final class FilmCameraView extends GLSurfaceView {
         renderer.postTask(() -> {
             try {
                 result[0] = renderer.renderPhoto(source, preset, grainBoost, leakEnabled,
-                        blackMistEnabled, wbShift, usedFlash, leakSeed);
+                        blackMistEnabled, starburstEnabled, fisheyeEnabled,
+                        wbShift, usedFlash, leakSeed);
             } catch (Throwable t) {
                 failure[0] = t;
             } finally {

@@ -58,6 +58,27 @@
                 android:textColor="@color/paper" />
         </LinearLayout>
 
+        <!-- Filter strip (All / Re-washable Negatives / Film Stock) -->
+        <HorizontalScrollView
+            android:id="@+id/galleryFilterScroll"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="4dp"
+            android:clipToPadding="false"
+            android:overScrollMode="never"
+            android:scrollbars="none"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:id="@+id/galleryFilterContainer"
+                android:layout_width="wrap_content"
+                android:layout_height="34dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp" />
+        </HorizontalScrollView>
+
         <!-- Contact sheet instruction / export bar -->
         <LinearLayout
             android:id="@+id/sheetSelectBar"
@@ -392,6 +413,7 @@
             </LinearLayout>
 
             <View
+                android:id="@+id/lightboxAiDivider"
                 android:layout_width="1dp"
                 android:layout_height="16dp"
                 android:background="@color/hairline" />
